@@ -59,6 +59,63 @@ const Field = styled.label`
   font-size: 12px;
 `;
 
+// Results panel styling
+const ResultsPanel = styled.div`
+  position: absolute;
+  bottom: 10px;
+  left: 10px;
+  background: rgba(255, 255, 255, 0.95);
+  border-radius: 8px;
+  box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+  padding: 10px 12px;
+  width: 320px;
+  max-width: calc(100% - 20px);
+  z-index: 1000;
+`;
+
+const ResultsHeader = styled.div`
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 14px;
+`;
+
+const ResultItem = styled.div`
+  display: grid;
+  grid-template-columns: 28px 1fr auto;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 4px;
+  border-radius: 6px;
+  transition: background 120ms ease;
+  &:hover { background: rgba(0,0,0,0.05); }
+`;
+
+const RankBadge = styled.div`
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: #222;
+  font-weight: 700;
+  font-size: 12px;
+  border: 2px solid rgba(0,0,0,0.12);
+`;
+
+const Name = styled.div`
+  font-weight: 600;
+  font-size: 13px;
+  line-height: 1.2;
+`;
+
+const Meta = styled.div`
+  font-size: 12px;
+  color: #444;
+`;
+
 function haversineMeters([lat1, lon1], [lat2, lon2]) {
   const R = 6371000; // meters
   const toRad = (d) => (d * Math.PI) / 180;
@@ -501,6 +558,29 @@ const MountainFinder = () => {
     });
   }, []);
 
+  // Prebuild marker icons for ranks 1..5
+  const rankColors = ['#FFD700', '#C0C0C0', '#CD7F32', '#4A90E2', '#50C878'];
+  const rankIcons = React.useMemo(() => {
+    const makeIcon = (rank, color) => L.divIcon({
+      html: `
+        <div style="position: relative; transform: translate(-50%, -100%);">
+          <div style="
+            width: 26px; height: 26px; border-radius: 50%;
+            background: ${color};
+            border: 2px solid rgba(0,0,0,0.25);
+            box-shadow: 0 2px 6px rgba(0,0,0,0.25);
+            display: grid; place-items: center;
+            color: #222; font-weight: 800; font-size: 13px;
+          ">${rank}</div>
+        </div>
+      `,
+      className: 'rank-marker',
+      iconSize: [26, 26],
+      iconAnchor: [13, 26],
+    });
+    return rankColors.map((c, i) => makeIcon(i + 1, c));
+  }, []);
+
   // Component to catch Leaflet map events reliably
   const MapEventCatcher = ({ onPick }) => {
     useMapEvents({
@@ -584,6 +664,56 @@ const MountainFinder = () => {
         )}
       </Controls>
 
+      {/* Ranked results panel */}
+      {results && results.length > 0 && (
+        <ResultsPanel>
+          <ResultsHeader>
+            <div><strong>Top {Math.min(results.length, 5)} peaks</strong></div>
+            {center && (
+              <div style={{ fontSize: 12, color: '#555' }}>
+                within ~{radiusMiles} mi
+              </div>
+            )}
+          </ResultsHeader>
+          {results
+            .slice()
+            .sort((a, b) => (b.elevation ?? -Infinity) - (a.elevation ?? -Infinity))
+            .slice(0, 5)
+            .map((m, idx) => (
+              <ResultItem
+                key={`${m.id || m.name}-${idx}`}
+                onClick={() => {
+                  try {
+                    if (map) {
+                      const targetZoom = Math.max(map.getZoom?.() || 9, 11);
+                      map.flyTo([m.lat, m.lon], targetZoom, { duration: 1.1 });
+                    }
+                  } catch {}
+                }}
+                style={{ cursor: map ? 'pointer' : 'default' }}
+              >
+                <RankBadge style={{ background: rankColors[idx] }}>
+                  {idx + 1}
+                </RankBadge>
+                <div>
+                  <Name>{m.name}</Name>
+                  <Meta>
+                    Elev: {typeof m.elevation === 'number' ? `${Math.round(m.elevation)} m` : (m.eleRaw || 'unknown')}
+                    {center && (
+                      <>
+                        {' '}• Dist: {(haversineMeters(center, [m.lat, m.lon]) / 1609.344).toFixed(1)} mi
+                      </>
+                    )}
+                  </Meta>
+                </div>
+                <div style={{ fontWeight: 700, fontSize: 13 }}>
+                  {typeof m.elevation === 'number' ? `${Math.round(m.elevation * 3.28084)} ft` : ''}
+                </div>
+              </ResultItem>
+            ))}
+        </ResultsPanel>
+      )}
+
       <MapContainer
         center={initialCenter}
         zoom={center ? 9 : 5}
@@ -631,18 +761,26 @@ const MountainFinder = () => {
           <Circle center={center} radius={radiusMeters} />
         )}
 
-        {/* Result markers */}
-        {results.map((m) => (
-          <Marker key={`${m.id || m.name}-${m.lat}-${m.lon}`} position={[m.lat, m.lon]}>
-            <Popup>
-              <strong>{m.name}</strong>
-              <br />
-              Elevation: {typeof m.elevation === 'number' ? `${Math.round(m.elevation)} m` : (m.eleRaw || 'unknown')}
-              <br />
-              Distance: {center ? (haversineMeters(center, [m.lat, m.lon]) / 1609.344).toFixed(1) : '?'} mi
-            </Popup>
-          </Marker>
-        ))}
+        {/* Result markers with rank icons */}
+        {results
+          .slice()
+          .sort((a, b) => (b.elevation ?? -Infinity) - (a.elevation ?? -Infinity))
+          .slice(0, 5)
+          .map((m, idx) => (
+            <Marker
+              key={`${m.id || m.name}-${m.lat}-${m.lon}`}
+              position={[m.lat, m.lon]}
+              icon={rankIcons[idx]}
+            >
+              <Popup>
+                <strong>#{idx + 1} {m.name}</strong>
+                <br />
+                Elevation: {typeof m.elevation === 'number' ? `${Math.round(m.elevation)} m (${Math.round(m.elevation * 3.28084)} ft)` : (m.eleRaw || 'unknown')}
+                <br />
+                Distance: {center ? (haversineMeters(center, [m.lat, m.lon]) / 1609.344).toFixed(1) : '?'} mi
+              </Popup>
+            </Marker>
+          ))}
       </MapContainer>
     </div>
   );

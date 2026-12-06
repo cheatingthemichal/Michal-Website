@@ -15,8 +15,10 @@ const getModalPosition = (modalType, width, height) => {
 
   const positions = {
     ReadMe: {
-      x: Math.max((width - modalWidth) / 2, 10),
-      y: 50,
+      // The other desktop windows open on the left and center. Keep this
+      // file in the open area on the right. Phones use the centered layout below.
+      x: Math.max(width - 350 - 24, 24),
+      y: 48,
     },
     Music: {
       x: 50,

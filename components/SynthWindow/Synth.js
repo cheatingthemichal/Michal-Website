@@ -8,6 +8,7 @@ import { Instructions, Container } from './styles';
 import { useSharedAudioContext } from '../../context/AudioContextProvider';
 import { FaArrowDown, FaArrowUp } from 'react-icons/fa'; 
 import useIsMobile from '../../hooks/useIsMobile';
+import useWindowNudge from '../../hooks/useWindowNudge';
 import { createLowPassFilter, createHighPassFilter, createBandPassFilter } from './SubComponents/filters';
 
 const ButtonContainer = styled.div`
@@ -77,6 +78,7 @@ const MAX_VOICES = 20;
 const Synth = ({ onClose }) => {
   const isMobile = useIsMobile();
   const [windowOffset, setWindowOffset] = useState(placeSynthWindow);
+  const [windowRef, nudge] = useWindowNudge();
   const [silentAudio, setSilentAudio] = useState(null);
 
   useEffect(() => {
@@ -806,12 +808,15 @@ const Synth = ({ onClose }) => {
 
   return (
     <Modal
+      ref={windowRef}
+      data-app="synth"
+      data-window-title="MySynthesizer.exe"
       closeModal={onClose}
       style={{
         width: '750px',
         height: 'auto',
-        left: windowOffset.x,
-        top: windowOffset.y,
+        left: windowOffset.x + nudge.x,
+        top: windowOffset.y + nudge.y,
         maxWidth: '95%',
         maxHeight: '95%',
         overflow: 'auto',

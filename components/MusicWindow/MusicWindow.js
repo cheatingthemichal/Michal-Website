@@ -5,6 +5,7 @@ import { Modal, ModalContext } from '@react95/core';
 import { Computer, Folder, Mplayer15 } from '@react95/icons';
 import ControlElements from './ControlElements';
 import useMusicVisualizer from './useMusicVisualizer';
+import useWindowNudge from '../../hooks/useWindowNudge';
 
 // Above the visualizer canvas (z-index 2) and the other windows.
 const SONG_FRONT_Z = 3;
@@ -24,6 +25,8 @@ const MusicWindow = ({
   const [isPlaying, setIsPlaying] = useState(false);
   const songModalRef = useRef(null);
   const { windows, setActiveWindow } = useContext(ModalContext);
+  const [windowRef, nudge] = useWindowNudge();
+  const [songRef, songNudge] = useWindowNudge(showSongModal);
   const {
     handleFileChange,
     handleSongSelect,
@@ -114,6 +117,9 @@ const MusicWindow = ({
   return (
     <>
       <Modal
+        ref={windowRef}
+        data-app="music"
+        data-window-title="MyMusicVisualizer.exe"
         closeModal={() => {
           stopVisualizer();
           onClose();
@@ -121,8 +127,8 @@ const MusicWindow = ({
         style={{
           width: '400px',
           height: 'auto',
-          left: position.x,
-          top: position.y,
+          left: position.x + nudge.x,
+          top: position.y + nudge.y,
           maxWidth: '90%',
           maxHeight: '80%',
           overflow: 'auto',
@@ -155,14 +161,19 @@ const MusicWindow = ({
 
       {showSongModal && createPortal(
         <Modal
-          ref={songModalRef}
+          ref={(node) => {
+            songModalRef.current = node;
+            songRef.current = node;
+          }}
+          data-app="song"
+          data-window-title="Choose a Song"
           closeModal={handleCloseSongModal}
           hasWindowButton={false}
           style={{
             width: '300px',
             height: 'auto',
-            left: Math.max(position.x + 40, 24),
-            top: Math.max(position.y + 48, 48),
+            left: Math.max(position.x + 40, 24) + songNudge.x,
+            top: Math.max(position.y + 48, 48) + songNudge.y,
             maxWidth: '90%',
             maxHeight: '80%',
             overflow: 'auto',

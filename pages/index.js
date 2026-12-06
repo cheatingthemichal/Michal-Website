@@ -18,6 +18,7 @@ import styled from 'styled-components';
 import getOpenModals from '../utils/getOpenModals'; // Import the helper function
 import useWindowSize from '../hooks/useWindowSize'; // Ensure you have this hook
 import getModalPosition from '../utils/getModalPosition'; // Ensure you have this utility
+import useRescueOffscreenWindows from '../hooks/useRescueOffscreenWindows';
 
 const IconContainer = styled.button`
   all: unset;
@@ -37,6 +38,13 @@ const Container = styled.div`
   height: 100vh;
   width: 100vw;
   overflow: hidden;
+
+  @media (max-width: 700px) {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100dvh;
+  }
 `;
 
 const Canvas = styled.canvas`
@@ -70,6 +78,7 @@ const Home = () => {
   const canvasRef = useRef(null);
   const { width, height } = useWindowSize(); // Use the custom hook
   const { windows, setActiveWindow } = useContext(ModalContext);
+  useRescueOffscreenWindows();
 
   const openApp = (title, show) => {
     show();
@@ -131,24 +140,42 @@ const Home = () => {
     }
   };
 
-  // Initialize canvas
+  // Initialize canvas. Keep the bitmap in CSS pixels, matching Visualizer.start.
+  // Scaling by devicePixelRatio here shifts the oscilloscope center off a phone
+  // after the browser chrome shows or hides. Laptops are unchanged: a wide
+  // window still uses innerWidth and innerHeight.
   useEffect(() => {
     const canvas = canvasRef.current;
-    const context = canvas.getContext('2d');
-    const scale = window.devicePixelRatio;
+    const mobileQuery = window.matchMedia('(max-width: 700px)');
 
     const resizeCanvas = () => {
-      canvas.width = window.innerWidth * scale;
-      canvas.height = window.innerHeight * scale;
-      canvas.style.width = `${window.innerWidth}px`;
-      canvas.style.height = `${window.innerHeight}px`;
-      context.scale(scale, scale);
+      const viewport = mobileQuery.matches && window.visualViewport
+        ? window.visualViewport
+        : { width: window.innerWidth, height: window.innerHeight };
+      const cssWidth = Math.round(viewport.width);
+      const cssHeight = Math.round(viewport.height);
+      canvas.width = cssWidth;
+      canvas.height = cssHeight;
+      canvas.style.width = `${cssWidth}px`;
+      canvas.style.height = `${cssHeight}px`;
+    };
+
+    const pinMobilePage = () => {
+      if (!mobileQuery.matches) return;
+      if (window.scrollX || window.scrollY) window.scrollTo(0, 0);
+      resizeCanvas();
     };
 
     resizeCanvas();
     window.addEventListener('resize', resizeCanvas);
+    mobileQuery.addEventListener('change', resizeCanvas);
+    window.visualViewport?.addEventListener('resize', pinMobilePage);
+    window.visualViewport?.addEventListener('scroll', pinMobilePage);
     return () => {
       window.removeEventListener('resize', resizeCanvas);
+      mobileQuery.removeEventListener('change', resizeCanvas);
+      window.visualViewport?.removeEventListener('resize', pinMobilePage);
+      window.visualViewport?.removeEventListener('scroll', pinMobilePage);
     };
   }, []);
 
@@ -168,22 +195,22 @@ const Home = () => {
       <Canvas ref={canvasRef} $inFront={visualizerInFront} />
 
       <Content>
-        <IconContainer onClick={() => openApp('README.txt', () => setShowReadMe(true))}>
+        <IconContainer data-desktop-icon="README.txt" onClick={() => openApp('README.txt', () => setShowReadMe(true))}>
           <Notepad variant="32x32_4" />
           <div>README.txt</div>
         </IconContainer>
 
-        <IconContainer onClick={() => openApp('MyMusicVisualizer.exe', () => setShowMusic(true))}>
+        <IconContainer data-desktop-icon="MyMusicVisualizer.exe" onClick={() => openApp('MyMusicVisualizer.exe', () => setShowMusic(true))}>
           <Msacm3210 variant="32x32_4" />
           <div>MyMusicVisualizer.exe</div>
         </IconContainer>
 
-        <IconContainer onClick={() => openApp('MySynthesizer.exe', () => setShowSynth(true))}>
+        <IconContainer data-desktop-icon="MySynthesizer.exe" onClick={() => openApp('MySynthesizer.exe', () => setShowSynth(true))}>
           <Mmsys120 variant="32x32_4" />
           <div>MySynthesizer.exe</div>
         </IconContainer>
 
-        <IconContainer onClick={() => openApp('MyMountainFinder.exe', () => setShowMap(true))}>
+        <IconContainer data-desktop-icon="MyMountainFinder.exe" onClick={() => openApp('MyMountainFinder.exe', () => setShowMap(true))}>
           <Inetcpl1313 variant="48x48_4" />
           <div>MyMountainFinder.exe</div>
         </IconContainer>

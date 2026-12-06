@@ -173,8 +173,12 @@ class Visualizer {
   }
 
   start() {
-    this.canvasElement.width = window.innerWidth;
-    this.canvasElement.height = window.innerHeight;
+    const mobile = window.matchMedia('(max-width: 700px)').matches;
+    const viewport = mobile && window.visualViewport
+      ? window.visualViewport
+      : { width: window.innerWidth, height: window.innerHeight };
+    this.canvasElement.width = Math.round(viewport.width);
+    this.canvasElement.height = Math.round(viewport.height);
     this.canvasContext.clearRect(0, 0, this.canvasElement.width, this.canvasElement.height); // Clear canvas
 
     if (this.version === 'bar') {

@@ -8,7 +8,20 @@ const AppChrome = createGlobalStyle`
     display: none !important;
   }
 
+  [data-app] {
+    transition: left 0.35s ease, top 0.35s ease;
+  }
+
   @media (max-width: 700px) {
+    html, body {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      overscroll-behavior: none;
+    }
+
     div:has(> button [class*="TaskBar__Truncate"]) {
       overflow-x: auto;
       overflow-y: hidden;

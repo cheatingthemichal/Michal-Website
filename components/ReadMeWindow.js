@@ -2,8 +2,10 @@
 import React, { useState } from 'react';
 import { Modal } from '@react95/core';
 import { Notepad } from '@react95/icons';
+import useWindowNudge from '../hooks/useWindowNudge';
 
 const ReadMeWindow = ({ onClose, position }) => {
+  const [windowRef, nudge] = useWindowNudge();
   const initialText = `Hi! My name is Michal Hajlasz and this is my website.
 I wrote it in Next.js with the React95 component library.
 Here, you can find some apps I've built.
@@ -18,12 +20,15 @@ You can contact me at: michalhajlasz@gmail.com.`;
 
   return (
     <Modal
+      ref={windowRef}
+      data-app="readme"
+      data-window-title="README.txt"
       closeModal={onClose}
       style={{
         width: '350px',
         height: '190px',
-        left: position.x,
-        top: position.y,
+        left: position.x + nudge.x,
+        top: position.y + nudge.y,
         maxWidth: '90%',
         maxHeight: '80%',
         overflow: 'auto',

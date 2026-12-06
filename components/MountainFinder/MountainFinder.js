@@ -442,7 +442,9 @@ const MountainFinder = () => {
   const [map, setMap] = useState(null);
   const [center, setCenter] = useState(null);
   const [radiusMiles, setRadiusMiles] = useState(25);
+  const [radiusText, setRadiusText] = useState('25');
   const [topN, setTopN] = useState(TOP_N_DEFAULT);
+  const [topNText, setTopNText] = useState(String(TOP_N_DEFAULT));
   const [results, setResults] = useState([]);
   const [resultsHidden, setResultsHidden] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -452,6 +454,35 @@ const MountainFinder = () => {
   const abortRef = useRef(null);
   const radiusDragRef = useRef(false);
   const exploringRef = useRef(false);
+  const radiusTypingRef = useRef(false);
+  const topNTypingRef = useRef(false);
+
+  const commitRadiusMiles = (miles) => {
+    const next = clampRadiusMiles(miles);
+    setRadiusMiles(next);
+    if (!radiusTypingRef.current) {
+      setRadiusText(String(Number(next.toFixed(1))));
+    }
+  };
+
+  const commitTopN = (value) => {
+    const next = clampTopN(value);
+    setTopN(next);
+    if (!topNTypingRef.current) {
+      setTopNText(String(next));
+    }
+  };
+
+  // Keep text fields in sync when radius changes from map drag / Explore.
+  useEffect(() => {
+    if (radiusTypingRef.current) return;
+    setRadiusText(String(Number(radiusMiles.toFixed(1))));
+  }, [radiusMiles]);
+
+  useEffect(() => {
+    if (topNTypingRef.current) return;
+    setTopNText(String(topN));
+  }, [topN]);
 
   const centerIcon = useMemo(
     () =>
@@ -534,7 +565,8 @@ const MountainFinder = () => {
     try {
       const spot = await pickExploreSpot();
       setCenter([spot.lat, spot.lon]);
-      setRadiusMiles(spot.radiusMiles);
+      radiusTypingRef.current = false;
+      commitRadiusMiles(spot.radiusMiles);
       setStatus(`Near ${spot.name} · ${spot.radiusMiles} mi`);
       fitCircleInView(spot.lat, spot.lon, spot.radiusMiles);
     } catch (exploreError) {
@@ -608,13 +640,27 @@ const MountainFinder = () => {
           Radius
           <WinInput
             $width="56px"
-            type="number"
-            min={0.5}
-            max={2000}
-            step={0.5}
-            value={Number(radiusMiles.toFixed(1))}
+            type="text"
+            inputMode="decimal"
+            value={radiusText}
+            onFocus={() => {
+              radiusTypingRef.current = true;
+            }}
             onChange={(event) => {
-              setRadiusMiles(clampRadiusMiles(Number(event.target.value)));
+              const raw = event.target.value;
+              if (raw !== '' && !/^\d*\.?\d*$/.test(raw)) return;
+              setRadiusText(raw);
+              if (raw === '' || raw === '.') return;
+              const parsed = Number(raw);
+              if (Number.isFinite(parsed) && parsed >= 0.5 && parsed <= 2000) {
+                setRadiusMiles(parsed);
+              }
+            }}
+            onBlur={() => {
+              radiusTypingRef.current = false;
+              const next = clampRadiusMiles(Number(radiusText));
+              setRadiusMiles(next);
+              setRadiusText(String(Number(next.toFixed(1))));
             }}
           />
           mi
@@ -623,12 +669,28 @@ const MountainFinder = () => {
           Top
           <WinInput
             $width="40px"
-            type="number"
-            min={TOP_N_MIN}
-            max={TOP_N_MAX}
-            step={1}
-            value={topN}
-            onChange={(event) => setTopN(clampTopN(event.target.value))}
+            type="text"
+            inputMode="numeric"
+            value={topNText}
+            onFocus={() => {
+              topNTypingRef.current = true;
+            }}
+            onChange={(event) => {
+              const raw = event.target.value;
+              if (raw !== '' && !/^\d*$/.test(raw)) return;
+              setTopNText(raw);
+              if (raw === '') return;
+              const parsed = Number(raw);
+              if (Number.isFinite(parsed) && parsed >= TOP_N_MIN && parsed <= TOP_N_MAX) {
+                setTopN(parsed);
+              }
+            }}
+            onBlur={() => {
+              topNTypingRef.current = false;
+              const next = clampTopN(topNText);
+              setTopN(next);
+              setTopNText(String(next));
+            }}
           />
         </ToolLabel>
         <Button onClick={runSearch} disabled={loading || !center}>
@@ -667,7 +729,8 @@ const MountainFinder = () => {
               // Keep peak list/markers until the next Find.
             }}
             onRadiusMiles={(miles) => {
-              setRadiusMiles(miles);
+              radiusTypingRef.current = false;
+              commitRadiusMiles(miles);
             }}
             radiusDragRef={radiusDragRef}
           />
@@ -696,9 +759,10 @@ const MountainFinder = () => {
               eventHandlers={{
                 drag: (event) => {
                   radiusDragRef.current = true;
+                  radiusTypingRef.current = false;
                   const { lat, lng } = event.target.getLatLng();
-                  setRadiusMiles(
-                    clampRadiusMiles(milesFromMeters(haversineMeters(center, [lat, lng])))
+                  commitRadiusMiles(
+                    milesFromMeters(haversineMeters(center, [lat, lng]))
                   );
                 },
                 dragend: () => {

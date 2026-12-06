@@ -1,9 +1,13 @@
 // components/MusicWindow/MusicWindow.js
-import React, { useRef, useState, useEffect } from 'react';
-import { Modal } from '@react95/core';
+import React, { useRef, useState, useEffect, useContext } from 'react';
+import { createPortal } from 'react-dom';
+import { Modal, ModalContext } from '@react95/core';
 import { Computer, Folder, Mplayer15 } from '@react95/icons';
 import ControlElements from './ControlElements';
 import useMusicVisualizer from './useMusicVisualizer';
+
+// Above the visualizer canvas (z-index 2) and the other windows.
+const SONG_FRONT_Z = 3;
 
 const MusicWindow = ({
   onClose,
@@ -16,8 +20,10 @@ const MusicWindow = ({
   const [fileName, setFileName] = useState('');
   const [currentTime, setCurrentTime] = useState(0);
   const [showSongModal, setShowSongModal] = useState(false);
+  const [songInFront, setSongInFront] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
-  const visualizerWasInFront = useRef(false);
+  const songModalRef = useRef(null);
+  const { windows, setActiveWindow } = useContext(ModalContext);
   const {
     handleFileChange,
     handleSongSelect,
@@ -35,20 +41,23 @@ const MusicWindow = ({
     { name: 'SC-9', url: '/SC-9.mp3' },
   ];
 
+  const focusMusicWindow = () => {
+    const match = Object.entries(windows).find(([, win]) => win.title === 'MyMusicVisualizer.exe');
+    if (match) setActiveWindow(match[0]);
+  };
+
   const handleOpenSongModal = () => {
-    // Canvas sits above all React95 windows when "in front"; tuck it back
-    // so Choose a Song can stack normally with other apps, then restore later.
-    visualizerWasInFront.current = !!visualizerInFront;
-    if (visualizerInFront) onVisualizerLayerChange?.(false);
+    // Leave the visualizer layer and the music window where they are.
+    // The song list is portaled above the canvas, then drops back on the next click elsewhere.
+    setSongInFront(true);
     setShowSongModal(true);
   };
 
   const handleCloseSongModal = () => {
+    const wasInFront = songInFront;
     setShowSongModal(false);
-    if (visualizerWasInFront.current) {
-      onVisualizerLayerChange?.(true);
-      visualizerWasInFront.current = false;
-    }
+    setSongInFront(false);
+    if (wasInFront) focusMusicWindow();
   };
 
   const handleSongSelectAndPlay = (name, url) => {
@@ -87,13 +96,20 @@ const MusicWindow = ({
   }, [isOpen, stopVisualizer, audioRef]);
 
   useEffect(() => {
-    return () => {
-      if (visualizerWasInFront.current) {
-        onVisualizerLayerChange?.(true);
-        visualizerWasInFront.current = false;
+    if (!showSongModal) return undefined;
+
+    const onPointerDown = (event) => {
+      const root = songModalRef.current;
+      if (root && root.contains(event.target)) {
+        setSongInFront(true);
+        return;
       }
+      setSongInFront(false);
     };
-  }, [onVisualizerLayerChange]);
+
+    document.addEventListener('mousedown', onPointerDown, true);
+    return () => document.removeEventListener('mousedown', onPointerDown, true);
+  }, [showSongModal]);
 
   return (
     <>
@@ -110,6 +126,9 @@ const MusicWindow = ({
           maxWidth: '90%',
           maxHeight: '80%',
           overflow: 'auto',
+          // Keep this window above later siblings while Choose a Song is the top window.
+          // React95 otherwise clears its z-index as soon as the song window becomes active.
+          zIndex: showSongModal && songInFront ? 1 : undefined,
         }}
         icon={<Computer variant="16x16_4" />}
         title="MyMusicVisualizer.exe"
@@ -134,8 +153,9 @@ const MusicWindow = ({
         />
       </Modal>
 
-      {showSongModal && (
+      {showSongModal && createPortal(
         <Modal
+          ref={songModalRef}
           closeModal={handleCloseSongModal}
           hasWindowButton={false}
           style={{
@@ -146,6 +166,7 @@ const MusicWindow = ({
             maxWidth: '90%',
             maxHeight: '80%',
             overflow: 'auto',
+            zIndex: songInFront ? SONG_FRONT_Z : 0,
           }}
           icon={<Folder variant="16x16_4" />}
           title="Choose a Song"
@@ -168,7 +189,8 @@ const MusicWindow = ({
               </div>
             ))}
           </div>
-        </Modal>
+        </Modal>,
+        document.body
       )}
     </>
   );

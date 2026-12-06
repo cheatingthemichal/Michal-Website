@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { List, Modal, Button } from '@react95/core';
+import { Modal, Button } from '@react95/core';
 import { Mmsys120 } from '@react95/icons';
 import styled from 'styled-components';
 import Controls from './Controls';
@@ -54,11 +54,37 @@ const KEYS = [
   { note: 'C6', frequency: 1046.5, type: 'white', keyCode: '73' }, // I
 ];
 
+const CODE_TO_KEY = {
+  KeyZ: '90', KeyS: '83', KeyX: '88', KeyD: '68', KeyC: '67', KeyV: '86',
+  KeyG: '71', KeyB: '66', KeyH: '72', KeyN: '78', KeyJ: '74', KeyM: '77',
+  KeyQ: '81', Digit2: '50', KeyW: '87', Digit3: '51', KeyE: '69', KeyR: '82',
+  Digit5: '53', KeyT: '84', Digit6: '54', KeyY: '89', Digit7: '55', KeyU: '85',
+  KeyI: '73',
+};
+
+const placeSynthWindow = () => {
+  if (typeof window === 'undefined') return { x: 0, y: 40 };
+  const viewport = window.innerWidth;
+  const synthWidth = Math.min(750, viewport * 0.95);
+  return {
+    x: Math.max(Math.round((viewport - synthWidth) / 2), 0),
+    y: viewport < 700 ? 12 : 40,
+  };
+};
+
 const MAX_VOICES = 20; 
 
-const Synth = ({ onClose, position }) => {
+const Synth = ({ onClose }) => {
   const isMobile = useIsMobile();
+  const [windowOffset, setWindowOffset] = useState(placeSynthWindow);
   const [silentAudio, setSilentAudio] = useState(null);
+
+  useEffect(() => {
+    const place = () => setWindowOffset(placeSynthWindow());
+    place();
+    window.addEventListener('resize', place);
+    return () => window.removeEventListener('resize', place);
+  }, []);
 
   const [waveform, setWaveform] = useState('sine');
   const [pulseWidth, setPulseWidth] = useState(0.5);
@@ -89,6 +115,11 @@ const Synth = ({ onClose, position }) => {
   const keysDownRef = useRef(new Set());
   const activeVoicesRef = useRef([]);
   const voiceIdCounterRef = useRef(0);
+  const triggerNoteRef = useRef(() => {});
+  const releaseNoteRef = useRef(() => {});
+  const arrowKeyRef = useRef(() => {});
+  const focusedSliderRef = useRef(null);
+  const denormalRef = useRef(null);
 
   const compressorRef = useRef(null);
   const masterGainRef = useRef(null);
@@ -161,6 +192,14 @@ const Synth = ({ onClose, position }) => {
       const notesBus = audioContext.createGain();
       notesBus.gain.setValueAtTime(1, audioContext.currentTime);
 
+      // Tiny constant keeps the filter chain out of denormal floats, which
+      // can pin a CPU core for the whole time a filtered note is sounding.
+      const denormalBias = audioContext.createConstantSource();
+      denormalBias.offset.value = 1e-7;
+      denormalBias.connect(notesBus);
+      denormalBias.start();
+      denormalRef.current = denormalBias;
+
       // Initial chain (will adjust when filtersEnabled changes)
       notesBus.connect(lowPass).connect(highPass).connect(bandPass).connect(compressor).connect(masterGain).connect(audioContext.destination);
 
@@ -172,37 +211,46 @@ const Synth = ({ onClose, position }) => {
       masterGainRef.current = masterGain;
 
       const handleKeyDown = (event) => {
-        const currentParams = parametersRef.current;
-        const keyCode = event.keyCode.toString();
-
-        // If slider focused and arrow keys:
-        if (focusedSlider && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
-          event.preventDefault();
-          const increment = event.key === 'ArrowUp' ? 1 : -1;
-          handleArrowKeyForSlider(focusedSlider, increment);
+        const target = event.target;
+        const tag = target && target.tagName;
+        const inputType = target && target.type;
+        if (
+          tag === 'TEXTAREA' ||
+          (tag === 'INPUT' && inputType !== 'range' && inputType !== 'radio' && inputType !== 'checkbox')
+        ) {
           return;
         }
 
-        // Normal note logic
-        const frequency = keyboardFrequencyMapRef.current[keyCode];
-        if (frequency) {
-          // Pressing a physical key
-          if (!keysDownRef.current.has(keyCode)) {
-            keysDownRef.current.add(keyCode);
-            triggerNote(keyCode, frequency, currentParams);
-          }
+        const isArrow = event.key === 'ArrowUp' || event.key === 'ArrowDown';
+        if (isArrow && focusedSliderRef.current) {
+          event.preventDefault();
+          const increment = event.key === 'ArrowUp' ? 1 : -1;
+          arrowKeyRef.current(focusedSliderRef.current, increment);
+          return;
         }
+
+        const keyCode = CODE_TO_KEY[event.code] || String(event.keyCode || '');
+        const frequency = keyboardFrequencyMapRef.current[keyCode];
+        if (!frequency) return;
+
+        // Mark the key handled, including auto-repeat. If the browser treats
+        // the repeat as an unhandled key, it stops delivering mouse moves
+        // until the key is released.
+        event.preventDefault();
+        if (event.repeat || keysDownRef.current.has(event.code || keyCode)) return;
+
+        const noteId = event.code || keyCode;
+        keysDownRef.current.add(noteId);
+        triggerNoteRef.current(noteId, frequency, parametersRef.current);
       };
 
       const handleKeyUp = (event) => {
-        const keyCode = event.keyCode.toString();
-        const frequency = keyboardFrequencyMapRef.current[keyCode];
-        if (frequency) {
-          if (keysDownRef.current.has(keyCode)) {
-            keysDownRef.current.delete(keyCode);
-            releaseNote(keyCode);
-          }
-        }
+        const keyCode = CODE_TO_KEY[event.code] || String(event.keyCode || '');
+        if (!keyboardFrequencyMapRef.current[keyCode]) return;
+        const noteId = event.code || keyCode;
+        if (!keysDownRef.current.has(noteId)) return;
+        keysDownRef.current.delete(noteId);
+        releaseNoteRef.current(noteId);
       };
 
       window.addEventListener('keydown', handleKeyDown);
@@ -215,48 +263,7 @@ const Synth = ({ onClose, position }) => {
     }
   }, [audioContext]);
 
-  // Update parametersRef on param change
-  useEffect(() => {
-    parametersRef.current = {
-      waveform,
-      pulseWidth,
-      additiveMode,
-      numPartials,
-      distPartials,
-      amMode,
-      amFrequency,
-      fmMode,
-      fmFrequency,
-      lfoMode,
-      lfoFrequency,
-      distortedFmIntensity,
-      octaveShift,
-      volume,
-      lpFrequency,
-      hpFrequency,
-      bpFrequency,
-      bpQ
-    };
-
-    if (masterGainRef.current && audioContext) {
-      masterGainRef.current.gain.setValueAtTime(volume, audioContext.currentTime);
-    }
-
-    if (lowPassRef.current && audioContext) {
-      lowPassRef.current.frequency.setValueAtTime(lpFrequency, audioContext.currentTime);
-    }
-    if (highPassRef.current && audioContext) {
-      highPassRef.current.frequency.setValueAtTime(hpFrequency, audioContext.currentTime);
-    }
-    if (bandPassRef.current && audioContext) {
-      bandPassRef.current.frequency.setValueAtTime(bpFrequency, audioContext.currentTime);
-      bandPassRef.current.Q.setValueAtTime(bpQ, audioContext.currentTime);
-    }
-
-    activeVoicesRef.current.forEach((voice) => {
-      updateVoiceParams(voice, parametersRef.current);
-    });
-  }, [
+  parametersRef.current = {
     waveform,
     pulseWidth,
     additiveMode,
@@ -274,9 +281,69 @@ const Synth = ({ onClose, position }) => {
     lpFrequency,
     hpFrequency,
     bpFrequency,
+    bpQ
+  };
+
+  // Slider moves only automate existing AudioParams. Rebuilding the graph
+  // (disconnect/reconnect) while a filtered note is playing blocks the main
+  // thread until the audio thread catches up, which freezes the cursor.
+  useEffect(() => {
+    if (!audioContext) return;
+    const now = audioContext.currentTime;
+    const glide = (param, value) => {
+      if (!param) return;
+      param.setTargetAtTime(value, now, 0.015);
+    };
+
+    if (masterGainRef.current) glide(masterGainRef.current.gain, volume);
+    if (lowPassRef.current) glide(lowPassRef.current.frequency, lpFrequency);
+    if (highPassRef.current) glide(highPassRef.current.frequency, hpFrequency);
+    if (bandPassRef.current) {
+      glide(bandPassRef.current.frequency, bpFrequency);
+      glide(bandPassRef.current.Q, bpQ);
+    }
+
+    activeVoicesRef.current.forEach((voice) => {
+      if (voice.amOsc) glide(voice.amOsc.frequency, amFrequency);
+      if (voice.amGain) glide(voice.amGain.gain, amMode === 'on' ? 0.5 : 0);
+      if (voice.fmOsc) glide(voice.fmOsc.frequency, fmFrequency);
+      if (voice.fmGain) glide(voice.fmGain.gain, fmMode === 'on' ? 100 : 0);
+      if (voice.distortedFmOsc) glide(voice.distortedFmOsc.frequency, fmFrequency);
+      if (voice.distortedFmGain) {
+        glide(voice.distortedFmGain.gain, fmMode === 'on' ? 100 * distortedFmIntensity : 0);
+      }
+      if (voice.lfoOsc) glide(voice.lfoOsc.frequency, lfoFrequency);
+      if (voice.lfoGain) glide(voice.lfoGain.gain, lfoMode === 'on' ? 0.5 : 0);
+      if (additiveMode === 'on') {
+        voice.partialOscillators.forEach((osc, i) => {
+          glide(osc.frequency, voice.baseFrequency + i * distPartials);
+        });
+      }
+    });
+  }, [
+    amMode,
+    amFrequency,
+    fmMode,
+    fmFrequency,
+    lfoMode,
+    lfoFrequency,
+    distortedFmIntensity,
+    volume,
+    lpFrequency,
+    hpFrequency,
+    bpFrequency,
     bpQ,
+    additiveMode,
+    distPartials,
     audioContext,
   ]);
+
+  useEffect(() => {
+    if (!audioContext) return;
+    activeVoicesRef.current.forEach((voice) => {
+      updateVoiceParams(voice, parametersRef.current);
+    });
+  }, [waveform, pulseWidth, additiveMode, numPartials, audioContext]);
 
   // Connect or disconnect filters based on filtersEnabled
   useEffect(() => {
@@ -601,21 +668,14 @@ const Synth = ({ onClose, position }) => {
       const fmTarget = fmMode === 'on' ? 100 : 0;
       voice.fmGain.gain.cancelScheduledValues(now);
       voice.fmGain.gain.linearRampToValueAtTime(fmTarget, now + 0.05);
-      // Also update the connection to partial oscillators
-      voice.fmGain.disconnect();
-      voice.fmGain.connect(voice.partialOscillators[0].frequency);
     }
 
-    // Distorted FM
+    // Distorted FM stays wired the way createVoice connected it.
     if (voice.distortedFmOsc && voice.distortedFmGain) {
       voice.distortedFmOsc.frequency.setValueAtTime(fmFrequency, now);
       const distortedFmTarget = fmMode === 'on' ? (100 * distortedFmIntensity) : 0;
       voice.distortedFmGain.gain.cancelScheduledValues(now);
       voice.distortedFmGain.gain.linearRampToValueAtTime(distortedFmTarget, now + 0.05);
-      // Reconnect if needed (maintains the bass effect)
-      voice.distortedFmGain.disconnect();
-      voice.distortedFmGain.connect(voice.partialOscillators[0].frequency);
-      voice.distortedFmGain.connect(audioContext.destination);
     }
 
     // LFO
@@ -656,10 +716,12 @@ const Synth = ({ onClose, position }) => {
   };
 
   const handleSliderFocus = (sliderName) => {
+    focusedSliderRef.current = sliderName;
     setFocusedSlider(sliderName);
   };
 
   const handleSliderBlur = () => {
+    focusedSliderRef.current = null;
     setFocusedSlider(null);
   };
 
@@ -731,8 +793,16 @@ const Synth = ({ onClose, position }) => {
       if (masterGainRef.current) {
         try { masterGainRef.current.disconnect(); } catch(e){}
       }
+      if (denormalRef.current) {
+        try { denormalRef.current.stop(); } catch(e){}
+        try { denormalRef.current.disconnect(); } catch(e){}
+      }
     };
   }, []);
+
+  triggerNoteRef.current = triggerNote;
+  releaseNoteRef.current = releaseNote;
+  arrowKeyRef.current = handleArrowKeyForSlider;
 
   return (
     <Modal
@@ -740,25 +810,14 @@ const Synth = ({ onClose, position }) => {
       style={{
         width: '750px',
         height: 'auto',
-        left: position.x,
-        top: position.y,
+        left: windowOffset.x,
+        top: windowOffset.y,
         maxWidth: '95%',
         maxHeight: '95%',
         overflow: 'auto',
-        zIndex: 1000,
       }}
       icon={<Mmsys120 variant="32x32_4" />}
       title="MySynthesizer.exe"
-      menu={[
-        {
-          name: 'Options',
-          list: (
-            <List width="200px">
-              <List.Item onClick={onClose}>Close</List.Item>
-            </List>
-          ),
-        },
-      ]}
     >
       <Container>
         {showKeyboard && (

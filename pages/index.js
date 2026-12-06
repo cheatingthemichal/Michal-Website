@@ -1,7 +1,7 @@
 // pages/index.js
 import Head from 'next/head';
-import { useState, useRef, useEffect } from 'react';
-import { TaskBar, List } from '@react95/core';
+import { useState, useRef, useEffect, useContext } from 'react';
+import { TaskBar, List, ModalContext } from '@react95/core';
 import {
   Notepad,
   Msacm3210,
@@ -9,13 +9,11 @@ import {
   Awfxcg321304,
   Cachevu100,
   Mmsys120,
-  Folder,
 } from '@react95/icons';
 import ReadMeWindow from '../components/ReadMeWindow';
 import MusicWindow from '../components/MusicWindow/MusicWindow';
 import Synth from '../components/SynthWindow/Synth.js';
 import Map from '../components/Map.js';
-import ProjectsModal from '../components/ProjectsModal';
 import styled from 'styled-components';
 import getOpenModals from '../utils/getOpenModals'; // Import the helper function
 import useWindowSize from '../hooks/useWindowSize'; // Ensure you have this hook
@@ -47,7 +45,8 @@ const Canvas = styled.canvas`
   left: 0;
   width: 100%;
   height: 100%;
-  z-index: 0;
+  z-index: ${({ $inFront }) => ($inFront ? 2 : 0)};
+  pointer-events: none;
 `;
 
 const Content = styled.div`
@@ -67,10 +66,16 @@ const Home = () => {
   const [showMusic, setShowMusic] = useState(false);
   const [showSynth, setShowSynth] = useState(false);
   const [showMap, setShowMap] = useState(false);
-  const [showProjects, setShowProjects] = useState(false);
-  const [currentProject, setCurrentProject] = useState(null);
+  const [visualizerInFront, setVisualizerInFront] = useState(false);
   const canvasRef = useRef(null);
   const { width, height } = useWindowSize(); // Use the custom hook
+  const { windows, setActiveWindow } = useContext(ModalContext);
+
+  const openApp = (title, show) => {
+    show();
+    const match = Object.entries(windows).find(([, win]) => win.title === title);
+    if (match) setActiveWindow(match[0]);
+  };
 
   // Determine which modals are open and their order
   const openModals = getOpenModals({
@@ -78,9 +83,7 @@ const Home = () => {
     showMusic,
     showSynth,
     showMap,
-    showProjects,
   });
-  const total = openModals.length;
 
   // Function to render each modal with its index and total
   const renderModal = (modalType) => {
@@ -103,6 +106,8 @@ const Home = () => {
             canvasRef={canvasRef}
             isOpen={showMusic}
             position={position}
+            visualizerInFront={visualizerInFront}
+            onVisualizerLayerChange={setVisualizerInFront}
           />
         );
       case 'Synth':
@@ -118,19 +123,6 @@ const Home = () => {
           <Map
             key={modalType}
             onClose={() => setShowMap(false)}
-            position={position}
-          />
-        );
-      case 'Projects':
-        return (
-          <ProjectsModal
-            key={modalType}
-            onClose={() => {
-              setShowProjects(false);
-              setCurrentProject(null);
-            }}
-            selectProject={setCurrentProject}
-            currentProject={currentProject}
             position={position}
           />
         );
@@ -173,38 +165,29 @@ const Home = () => {
         <link rel="icon" href="/eye.png" />
       </Head>
 
-      <Canvas ref={canvasRef}></Canvas>
+      <Canvas ref={canvasRef} $inFront={visualizerInFront} />
 
       <Content>
-        <IconContainer onClick={() => setShowReadMe(true)}>
+        <IconContainer onClick={() => openApp('README.txt', () => setShowReadMe(true))}>
           <Notepad variant="32x32_4" />
           <div>README.txt</div>
         </IconContainer>
 
-        <IconContainer onClick={() => setShowMusic(true)}>
+        <IconContainer onClick={() => openApp('MyMusicVisualizer.exe', () => setShowMusic(true))}>
           <Msacm3210 variant="32x32_4" />
           <div>MyMusicVisualizer.exe</div>
         </IconContainer>
 
-        <IconContainer onClick={() => setShowSynth(true)}>
+        <IconContainer onClick={() => openApp('MySynthesizer.exe', () => setShowSynth(true))}>
           <Mmsys120 variant="32x32_4" />
           <div>MySynthesizer.exe</div>
         </IconContainer>
 
-        <IconContainer onClick={() => setShowMap(true)}>
+        <IconContainer onClick={() => openApp('MyMountainFinder.exe', () => setShowMap(true))}>
           <Inetcpl1313 variant="48x48_4" />
           <div>MyMountainFinder.exe</div>
         </IconContainer>
 
-        <IconContainer onClick={() => {
-          setShowProjects(true);
-          setCurrentProject(null);
-        }}>
-          <Folder variant="32x32_4" />
-          <div>MyProjects</div>
-        </IconContainer>
-
-        {/* Render all open modals */}
         {openModals.map((modalType) => (
           <div key={modalType}>{renderModal(modalType)}</div>
         ))}

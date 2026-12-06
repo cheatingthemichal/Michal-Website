@@ -12,14 +12,18 @@ const useWindowSize = () => {
   const [windowSize, setWindowSize] = useState(getSize);
 
   useEffect(() => {
-    if (!isClient) return false;
+    if (!isClient) return undefined;
 
-    const handleResize = () => {
-      setWindowSize(getSize());
+    const publish = () => {
+      const next = getSize();
+      setWindowSize((prev) => (
+        prev.width === next.width && prev.height === next.height ? prev : next
+      ));
     };
 
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
+    publish();
+    window.addEventListener('resize', publish);
+    return () => window.removeEventListener('resize', publish);
   }, [isClient]);
 
   return windowSize;

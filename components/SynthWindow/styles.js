@@ -53,29 +53,81 @@ export const StyledButton = styled(Button)`
   }
 `;
 
+export const ScrollHintRow = styled.div`
+  width: 100%;
+  max-width: 770px;
+  margin: 0 auto 6px;
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+`;
+
+export const ScrollHintButton = styled.button`
+  flex: 0 0 auto;
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0 8px;
+  font-size: 16px;
+  line-height: 1;
+  background: #c0c0c0;
+  color: #000;
+  border-top: 2px solid #fff;
+  border-left: 2px solid #fff;
+  border-right: 2px solid #404040;
+  border-bottom: 2px solid #404040;
+  cursor: pointer;
+
+  &:active {
+    border-top: 2px solid #404040;
+    border-left: 2px solid #404040;
+    border-right: 2px solid #fff;
+    border-bottom: 2px solid #fff;
+  }
+`;
+
+export const ScrollHint = styled.div`
+  flex: 1;
+  min-height: 36px;
+  cursor: ew-resize;
+  user-select: none;
+  touch-action: none;
+  background: #c0c0c0;
+  border-top: 2px solid #808080;
+  border-left: 2px solid #808080;
+  border-right: 2px solid #fff;
+  border-bottom: 2px solid #fff;
+  background-image: repeating-linear-gradient(
+    90deg,
+    #c0c0c0,
+    #c0c0c0 3px,
+    #9a9a9a 3px,
+    #9a9a9a 4px
+  );
+  background-position: center;
+  background-size: 48px 14px;
+  background-repeat: no-repeat;
+`;
+
 export const VirtualKeyboardContainer = styled.div`
   width: 100%;
   max-width: 770px;
-  margin: auto;
+  margin: 0 auto;
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   align-items: center;
-  justify-content: flex-start;
+  justify-content: center;
+  justify-content: safe center;
   user-select: none;
   position: relative;
   overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
 
   &::-webkit-scrollbar {
-    height: 24px;
-  }
-
-  &::-webkit-scrollbar-thumb {
-    background-color: #888;
-    border-radius: 12px;
-  }
-
-  &::-webkit-scrollbar-track {
-    background-color: #f1f1f1;
+    display: none;
+    height: 0;
   }
 `;
 
@@ -93,8 +145,12 @@ export const WhiteKeyStyled = styled.div`
   position: relative;
   box-shadow: ${({ active }) => (active ? 'inset 0px 0px 5px #000' : 'none')};
   cursor: pointer;
-  touch-action: none;
+  touch-action: manipulation;
   margin: 0 2px;
+
+  @media (pointer: coarse) {
+    touch-action: none;
+  }
 
   @media (max-width: 600px) {
     width: 30px;
@@ -109,8 +165,12 @@ export const BlackKeyStyled = styled.div`
   border-radius: 4px;
   position: absolute;
   z-index: 2;
-  touch-action: none;
+  touch-action: manipulation;
   cursor: pointer;
+
+  @media (pointer: coarse) {
+    touch-action: none;
+  }
   box-shadow: ${({ active }) => (active ? 'inset 0px 0px 5px #fff' : 'none')};
   
   @media (max-width: 600px) {

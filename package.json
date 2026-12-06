@@ -8,6 +8,8 @@
     "start": "next start",
     "export": "next export",
     "deploy": "gh-pages -d out",
+    "peaks": "python scripts/build_peak_tiles.py",
+    "peaks:smoke": "node scripts/smoke_peak_search.mjs",
     "postbuild": "next-sitemap"
   },
   "dependencies": {

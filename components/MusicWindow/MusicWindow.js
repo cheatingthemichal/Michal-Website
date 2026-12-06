@@ -1,6 +1,6 @@
 // components/MusicWindow/MusicWindow.js
 import React, { useState, useEffect } from 'react';
-import { List, Modal } from '@react95/core';
+import { Modal } from '@react95/core';
 import { Computer, Folder, Mplayer15 } from '@react95/icons';
 import ControlElements from './ControlElements';
 import useMusicVisualizer from './useMusicVisualizer';
@@ -11,6 +11,8 @@ const MusicWindow = ({
   canvasRef,
   isOpen,
   position,
+  visualizerInFront,
+  onVisualizerLayerChange,
 }) => {
   const [fileName, setFileName] = useState('');
   const [currentTime, setCurrentTime] = useState(0);
@@ -85,27 +87,9 @@ const MusicWindow = ({
         maxWidth: '90%',
         maxHeight: '80%',
         overflow: 'auto',
-        zIndex: 1000,
       }}
       icon={<Computer variant="16x16_4" />}
       title="MyMusicVisualizer.exe"
-      menu={[
-        {
-          name: 'Options',
-          list: (
-            <List width="200px">
-              <List.Item
-                onClick={() => {
-                  stopVisualizer();
-                  onClose();
-                }}
-              >
-                Close
-              </List.Item>
-            </List>
-          ),
-        },
-      ]}
     >
       <ControlElements
         fileName={fileName}
@@ -115,6 +99,8 @@ const MusicWindow = ({
         duration={audioRef.current ? audioRef.current.duration : 0}
         isPlaying={isPlaying}
         setIsPlaying={setIsPlaying}
+        visualizerInFront={visualizerInFront}
+        onVisualizerLayerChange={onVisualizerLayerChange}
         {...controlHandlers}
       />
       {showSongModal &&

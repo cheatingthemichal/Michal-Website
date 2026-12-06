@@ -42,7 +42,8 @@ const BlackKeys = React.memo(({
             style={{ left: `${leftOffset}px` }}
             data-note={key.note} // Assign unique identifier
             onPointerDown={(e) => {
-              e.preventDefault(); // Prevents default actions like text selection
+              e.preventDefault();
+              e.stopPropagation();
               handleKeyDown(key);
             }}
             onPointerUp={(e) => {
@@ -58,7 +59,7 @@ const BlackKeys = React.memo(({
             active={activeOscillators[`virtual-${key.note}`] !== undefined}
             role="button"
             aria-label={`Black key ${key.note}`}
-            tabIndex="0"
+            tabIndex="-1"
           />
         );
       })}

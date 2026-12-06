@@ -112,7 +112,8 @@ const ControlElements = ({
   onFileChange,
   handleOpenAlert,
   handleMemoryChange,
-  handleVersionChange,
+  visualizerInFront,
+  onVisualizerLayerChange,
   handleTauChange,
   handleNormChange,
   handleFFTSizeChange,
@@ -313,20 +314,21 @@ const ControlElements = ({
           </ButtonGroup>
           <ButtonGroup>
             <RadioButton
-              id="osc"
-              name="version"
-              value="osc"
-              defaultChecked
-              onChange={(e) => handleVersionChange(e.target.value)}
+              id="viz-back"
+              name="vizLayer"
+              value="back"
+              checked={!visualizerInFront}
+              onChange={() => onVisualizerLayerChange(false)}
             />
-            <Label htmlFor="osc">osc</Label>
+            <Label htmlFor="viz-back">back</Label>
             <RadioButton
-              id="bar"
-              name="version"
-              value="bar"
-              onChange={(e) => handleVersionChange(e.target.value)}
+              id="viz-front"
+              name="vizLayer"
+              value="front"
+              checked={!!visualizerInFront}
+              onChange={() => onVisualizerLayerChange(true)}
             />
-            <Label htmlFor="bar">bar</Label>
+            <Label htmlFor="viz-front">front</Label>
           </ButtonGroup>
         </InlineControls>
       </ControlColumn>

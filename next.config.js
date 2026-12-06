@@ -9,10 +9,14 @@ const nextConfig = {
   images: {
     disableStaticImages: true,
   },
-};
-
-module.exports = {
-  exportTrailingSlash: true
+  async rewrites() {
+    return [
+      {
+        source: '/terrain/:z/:x/:y.png',
+        destination: 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/:z/:x/:y.png',
+      },
+    ];
+  },
 };
 
 module.exports = withTM(withFonts(withImages(nextConfig)));

@@ -17,7 +17,10 @@ const WhiteKeys = React.memo(({
           key={key.note}
           data-note={key.note} // Assign unique identifier
           onPointerDown={(e) => {
-            e.preventDefault(); // Prevents default actions like text selection
+            // Stop the browser from capturing the pointer for a drag/selection,
+            // which freezes the cursor until the button is released.
+            e.preventDefault();
+            e.stopPropagation();
             handleKeyDown(key);
           }}
           onPointerUp={(e) => {
@@ -33,7 +36,7 @@ const WhiteKeys = React.memo(({
           active={activeOscillators[`virtual-${key.note}`] !== undefined}
           role="button"
           aria-label={`White key ${key.note}`}
-          tabIndex="0"
+          tabIndex="-1"
         />
       ))}
     </WhiteKeysRow>

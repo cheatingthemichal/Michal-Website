@@ -1,11 +1,36 @@
 import { ThemeProvider, GlobalStyle } from '@react95/core';
+import { createGlobalStyle } from 'styled-components';
 import { AudioContextProvider } from '../context/AudioContextProvider';
 import 'leaflet/dist/leaflet.css';
+
+const AppChrome = createGlobalStyle`
+  [class*="TitleBar__OptionsBox"] > li:first-child {
+    display: none !important;
+  }
+
+  @media (max-width: 700px) {
+    div:has(> button [class*="TaskBar__Truncate"]) {
+      overflow-x: auto;
+      overflow-y: hidden;
+      flex-wrap: nowrap;
+      min-width: 0;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: thin;
+    }
+
+    div:has(> button [class*="TaskBar__Truncate"]) > [class*="WindowButton__Button"] {
+      flex: 0 0 auto !important;
+      width: auto !important;
+      max-width: 150px;
+    }
+  }
+`;
 
 export default function App({ Component, pageProps }) {
   return (
     <ThemeProvider>
       <GlobalStyle />
+      <AppChrome />
       <AudioContextProvider>
         <Component {...pageProps} />
       </AudioContextProvider>

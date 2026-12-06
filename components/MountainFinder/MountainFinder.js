@@ -1,35 +1,25 @@
-import React, { useMemo, useRef, useState } from 'react';
-import dynamic from 'next/dynamic';
-import styled from 'styled-components';
-
-// Dynamically import react-leaflet to avoid SSR issues
-const MapContainer = dynamic(
-  async () => (await import('react-leaflet')).MapContainer,
-  { ssr: false }
-);
-const TileLayer = dynamic(
-  async () => (await import('react-leaflet')).TileLayer,
-  { ssr: false }
-);
-const Marker = dynamic(
-  async () => (await import('react-leaflet')).Marker,
-  { ssr: false }
-);
-const Circle = dynamic(
-  async () => (await import('react-leaflet')).Circle,
-  { ssr: false }
-);
-const Popup = dynamic(
-  async () => (await import('react-leaflet')).Popup,
-  { ssr: false }
-);
-// Hook for reliable map event handling
-import { useMapEvents } from 'react-leaflet';
-
-// Leaflet's default icon assets are not bundled automatically in Next. Fix by setting icon URLs.
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Circle,
+  MapContainer,
+  Marker,
+  Popup,
+  TileLayer,
+  ZoomControl,
+  useMap,
+  useMapEvents,
+} from 'react-leaflet';
+import { Button } from '@react95/core';
+import styled, { createGlobalStyle } from 'styled-components';
 import L from 'leaflet';
+import {
+  loadManifest,
+  searchPeaks,
+  TOP_N_DEFAULT,
+  TOP_N_MAX,
+  TOP_N_MIN,
+} from './peakSearch';
 
-// Fix default icon paths
 delete L.Icon.Default.prototype._getIconUrl;
 L.Icon.Default.mergeOptions({
   iconRetinaUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon-2x.png',
@@ -37,752 +27,769 @@ L.Icon.Default.mergeOptions({
   shadowUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png',
 });
 
-const Controls = styled.div`
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  left: auto;
-  background: rgba(255, 255, 255, 0.9);
-  padding: 8px;
-  border-radius: 4px;
-  box-shadow: 0 1px 3px rgba(0,0,0,0.2);
-  z-index: 1000;
-  display: flex;
-  gap: 8px;
-  align-items: center;
+/* React95 sets box-sizing:border-box on *; that opens gray seams between tiles. */
+const LeafletFixes = createGlobalStyle`
+  .leaflet-container {
+    font: 11px 'MS Sans Serif', Tahoma, sans-serif;
+    background: #8ca0b0;
+  }
+  .leaflet-container .leaflet-tile {
+    box-sizing: content-box !important;
+  }
+  .leaflet-container img.leaflet-tile {
+    max-width: none !important;
+    max-height: none !important;
+  }
+  .leaflet-control-zoom a {
+    width: 22px !important;
+    height: 22px !important;
+    line-height: 20px !important;
+    font-size: 14px !important;
+  }
+  .mf-center-icon,
+  .mf-handle-icon,
+  .mf-rank-icon {
+    background: transparent !important;
+    border: none !important;
+  }
 `;
 
-const Field = styled.label`
+const Shell = styled.div`
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: #c0c0c0;
+  font-family: 'MS Sans Serif', Tahoma, sans-serif;
+  font-size: 12px;
+  color: #000;
+`;
+
+const Toolbar = styled.div`
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  padding: 6px 8px;
+  background: #c0c0c0;
+  border-bottom: 1px solid #808080;
+  box-shadow: inset 0 -1px 0 #fff;
+  z-index: 1000;
+`;
+
+const ToolLabel = styled.label`
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+`;
+
+const WinInput = styled.input`
+  font-family: 'MS Sans Serif', Tahoma, sans-serif;
+  font-size: 12px;
+  padding: 2px 4px;
+  border: 2px solid;
+  border-color: #808080 #fff #fff #808080;
+  background: #fff;
+  color: #000;
+  box-shadow: inset 1px 1px 0 #000;
+  width: ${(p) => p.$width || '72px'};
+  &:focus {
+    outline: 1px dotted #000;
+    outline-offset: -4px;
+  }
+`;
+
+const MapStage = styled.div`
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  margin: 2px 4px;
+  border: 2px solid;
+  border-color: #808080 #fff #fff #808080;
+  background: #000;
+  .leaflet-container {
+    width: 100% !important;
+    height: 100% !important;
+  }
+`;
+
+const Results = styled.div`
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  width: ${(p) => (p.$collapsed ? '120px' : '268px')};
+  max-width: calc(100% - 16px);
+  max-height: ${(p) => (p.$collapsed ? 'none' : 'min(280px, 55%)')};
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  z-index: 900;
+  background: #c0c0c0;
+  border: 2px solid;
+  border-color: #fff #808080 #808080 #fff;
+  box-shadow: 2px 2px 0 rgba(0, 0, 0, 0.35);
+  padding: 3px;
+`;
+
+const ResultsInner = styled.div`
+  background: #fff;
+  border: 2px solid;
+  border-color: #808080 #fff #fff #808080;
+  padding: 2px 5px 3px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+`;
+
+const ResultsList = styled.div`
+  overflow-y: auto;
+  overflow-x: hidden;
+  min-height: 0;
+  flex: 1;
+`;
+
+const ResultsTitle = styled.div`
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  margin-bottom: ${(p) => (p.$collapsed ? '0' : '2px')};
+  padding-bottom: ${(p) => (p.$collapsed ? '0' : '2px')};
+  border-bottom: ${(p) => (p.$collapsed ? 'none' : '1px solid #808080')};
+  font-weight: bold;
 `;
 
-// Results panel styling
-const ResultsPanel = styled.div`
-  position: absolute;
-  bottom: 10px;
-  left: 10px;
-  background: rgba(255, 255, 255, 0.95);
-  border-radius: 8px;
-  box-shadow: 0 4px 12px rgba(0,0,0,0.15);
-  padding: 10px 12px;
-  width: 320px;
-  max-width: calc(100% - 20px);
+const TitleText = styled.span`
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+`;
+
+const TitleMeta = styled.span`
+  font-weight: normal;
+  white-space: nowrap;
+`;
+
+const WinChromeBtn = styled.button`
+  all: unset;
+  box-sizing: border-box;
+  width: 16px;
+  height: 14px;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  line-height: 1;
+  background: #c0c0c0;
+  border: 1px solid;
+  border-color: #fff #808080 #808080 #fff;
+  box-shadow: inset 1px 1px 0 #dfdfdf, inset -1px -1px 0 #808080;
+  cursor: pointer;
+  flex: 0 0 auto;
+  &:active {
+    border-color: #808080 #fff #fff #808080;
+  }
+`;
+
+const PeakRow = styled.button`
+  all: unset;
+  display: grid;
+  grid-template-columns: 18px 1fr auto;
+  gap: 5px;
+  align-items: center;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 1px 2px;
+  cursor: pointer;
+  line-height: 1.15;
+  &:hover,
+  &:focus {
+    background: #000080;
+    color: #fff;
+  }
+  &:hover small,
+  &:focus small {
+    color: #c0c0c0;
+  }
+`;
+
+const Rank = styled.span`
+  width: 16px;
+  height: 16px;
+  display: grid;
+  place-items: center;
+  font-weight: bold;
+  font-size: 10px;
+  border: 1px solid #000;
+  background: ${(p) => p.$color};
+  color: #000;
+`;
+
+const StatusBar = styled.div`
+  display: flex;
+  gap: 4px;
+  padding: 3px 4px 4px;
+  background: #c0c0c0;
   z-index: 1000;
 `;
 
-const ResultsHeader = styled.div`
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
-  font-size: 14px;
+const StatusPane = styled.div`
+  flex: ${(p) => p.$flex || '0 0 auto'};
+  min-width: ${(p) => p.$min || '0'};
+  padding: 2px 6px;
+  border: 1px solid;
+  border-color: #808080 #fff #fff #808080;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 `;
 
-const ResultItem = styled.div`
-  display: grid;
-  grid-template-columns: 28px 1fr auto;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 4px;
-  border-radius: 6px;
-  transition: background 120ms ease;
-  &:hover { background: rgba(0,0,0,0.05); }
-`;
+const rankPalette = ['#FFD700', '#C0C0C0', '#CD7F32', '#7BA3D4', '#8FBC8F', '#DDA0DD', '#F4A460'];
 
-const RankBadge = styled.div`
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  color: #222;
-  font-weight: 700;
-  font-size: 12px;
-  border: 2px solid rgba(0,0,0,0.12);
-`;
+function rankColor(index) {
+  return rankPalette[index % rankPalette.length];
+}
 
-const Name = styled.div`
-  font-weight: 600;
-  font-size: 13px;
-  line-height: 1.2;
-`;
+function clampTopN(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return TOP_N_DEFAULT;
+  return Math.min(TOP_N_MAX, Math.max(TOP_N_MIN, Math.round(n)));
+}
 
-const Meta = styled.div`
-  font-size: 12px;
-  color: #444;
-`;
+function metersFromMiles(miles) {
+  return miles * 1609.344;
+}
 
-function haversineMeters([lat1, lon1], [lat2, lon2]) {
-  const R = 6371000; // meters
+function milesFromMeters(meters) {
+  return meters / 1609.344;
+}
+
+function haversineMeters(a, b) {
+  const R = 6371000;
   const toRad = (d) => (d * Math.PI) / 180;
-  const dLat = toRad(lat2 - lat1);
-  const dLon = toRad(lon2 - lon1);
-  const a =
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) *
-    Math.sin(dLon / 2) * Math.sin(dLon / 2);
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  return R * c;
+  const dLat = toRad(b[0] - a[0]);
+  const dLon = toRad(b[1] - a[1]);
+  const h =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(a[0])) * Math.cos(toRad(b[0])) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+}
+
+function clampRadiusMiles(miles) {
+  if (!Number.isFinite(miles)) return 10;
+  return Math.min(2000, Math.max(0.5, miles));
+}
+
+function handleLatLng(center, radiusM) {
+  const cos = Math.cos((center[0] * Math.PI) / 180);
+  const dLon = cos > 0.05 ? radiusM / (111320 * cos) : 0;
+  return [center[0], center[1] + dLon];
+}
+
+function sampleExploreRadiusMiles() {
+  // Weighted toward regional/wide views, not hiking-map close-ups.
+  const roll = Math.random();
+  if (roll < 0.3) return 60 + Math.random() * 90; // 60–150
+  if (roll < 0.65) return 120 + Math.random() * 180; // 120–300
+  if (roll < 0.9) return 250 + Math.random() * 350; // 250–600
+  return 500 + Math.random() * 700; // 500–1200
+}
+
+/** Pick a real place from the worldwide peak gazetteer (~1100 tiles). */
+async function pickExploreSpot() {
+  const manifest = await loadManifest();
+  const tiles = manifest.tiles || [];
+  if (!tiles.length) throw new Error('No peak tiles available.');
+
+  const tileId = tiles[Math.floor(Math.random() * tiles.length)];
+  const rows = await fetch(`/peaks/t/${tileId}.json`).then((res) => {
+    if (!res.ok) throw new Error(`Peak tile ${tileId} failed`);
+    return res.json();
+  });
+  if (!Array.isArray(rows) || rows.length === 0) {
+    throw new Error('Empty peak tile');
+  }
+
+  // Often land near a notable summit; sometimes anywhere in the tile.
+  const nearNotable = Math.random() < 0.7;
+  const poolSize = nearNotable ? Math.min(50, rows.length) : rows.length;
+  const [name, lat, lon] = rows[Math.floor(Math.random() * poolSize)];
+
+  // Nudge off the exact summit so the circle isn't always peak-centered.
+  const jitterKm = 5 + Math.random() * 40;
+  const bearing = Math.random() * Math.PI * 2;
+  const dLat = (jitterKm / 111.32) * Math.cos(bearing);
+  const dLon =
+    (jitterKm / (111.32 * Math.max(0.2, Math.cos((lat * Math.PI) / 180)))) *
+    Math.sin(bearing);
+
+  return {
+    name: name || 'somewhere mountainous',
+    lat: lat + dLat,
+    lon: ((lon + dLon + 540) % 360) - 180,
+    radiusMiles: Number(clampRadiusMiles(sampleExploreRadiusMiles()).toFixed(1)),
+  };
+}
+
+function MapInvalidator() {
+  const map = useMap();
+  useEffect(() => {
+    const fix = () => map.invalidateSize();
+    fix();
+    const t1 = setTimeout(fix, 100);
+    const t2 = setTimeout(fix, 400);
+    window.addEventListener('resize', fix);
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+      window.removeEventListener('resize', fix);
+    };
+  }, [map]);
+  return null;
+}
+
+/**
+ * Drag always pans (Leaflet default).
+ * Short click places/moves the search center.
+ * Dragging near the circle rim (or the □ handle) resizes radius.
+ * Shift+click-drag draws a fresh circle.
+ */
+function MapInteractions({
+  center,
+  radiusMiles,
+  onPlaceCenter,
+  onRadiusMiles,
+  radiusDragRef,
+}) {
+  const map = useMap();
+  const gesture = useRef(null);
+
+  useMapEvents({
+    mousedown(event) {
+      if (!event?.latlng || event.originalEvent?.button !== 0) return;
+      const point = event.containerPoint;
+      const latlng = [event.latlng.lat, event.latlng.lng];
+      const shift = !!event.originalEvent?.shiftKey;
+
+      if (center && !shift) {
+        const dist = haversineMeters(center, latlng);
+        const rim = metersFromMiles(radiusMiles);
+        if (Math.abs(dist - rim) < Math.max(rim * 0.08, 280)) {
+          radiusDragRef.current = true;
+          gesture.current = { mode: 'radius' };
+          map.dragging.disable();
+          return;
+        }
+      }
+
+      if (shift) {
+        gesture.current = { mode: 'draw', origin: latlng, point };
+        map.dragging.disable();
+        onPlaceCenter(latlng);
+        return;
+      }
+
+      // Let Leaflet pan freely; decide place-vs-pan on mouseup.
+      gesture.current = { mode: 'pending', origin: latlng, point };
+    },
+    mousemove(event) {
+      if (!event?.latlng || !gesture.current) return;
+
+      if (gesture.current.mode === 'radius' && center) {
+        const meters = haversineMeters(center, [event.latlng.lat, event.latlng.lng]);
+        onRadiusMiles(clampRadiusMiles(milesFromMeters(meters)));
+        return;
+      }
+
+      if (gesture.current.mode === 'draw') {
+        const meters = haversineMeters(gesture.current.origin, [
+          event.latlng.lat,
+          event.latlng.lng,
+        ]);
+        onRadiusMiles(clampRadiusMiles(milesFromMeters(Math.max(meters, 800))));
+      }
+    },
+    mouseup(event) {
+      const g = gesture.current;
+      gesture.current = null;
+      if (!g) return;
+
+      if (g.mode === 'radius' || g.mode === 'draw') {
+        map.dragging.enable();
+        radiusDragRef.current = false;
+        return;
+      }
+
+      if (g.mode === 'pending' && event?.containerPoint) {
+        const dx = event.containerPoint.x - g.point.x;
+        const dy = event.containerPoint.y - g.point.y;
+        // Tiny movement = click to place. Anything larger was a pan.
+        if (dx * dx + dy * dy < 25 && event.latlng) {
+          onPlaceCenter([event.latlng.lat, event.latlng.lng]);
+        }
+      }
+      radiusDragRef.current = false;
+    },
+  });
+
+  return null;
 }
 
 const MountainFinder = () => {
-  // Flow: right-click to place -> confirm -> enter radius (miles) -> fetch top 5 peaks
   const [map, setMap] = useState(null);
-  const [pendingCenter, setPendingCenter] = useState(null); // [lat, lon] before confirmation
-  const [center, setCenter] = useState(null); // confirmed center
-  const [radiusMiles, setRadiusMiles] = useState(50);
-  const [results, setResults] = useState([]); // fetched peaks
+  const [center, setCenter] = useState(null);
+  const [radiusMiles, setRadiusMiles] = useState(25);
+  const [topN, setTopN] = useState(TOP_N_DEFAULT);
+  const [results, setResults] = useState([]);
+  const [resultsHidden, setResultsHidden] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [status, setStatus] = useState('');
+  const [note, setNote] = useState('');
   const [error, setError] = useState('');
-  const N = 5;
   const abortRef = useRef(null);
-  const tileCacheRef = useRef(new Map()); // key: "s,w,n,e" -> { ts, items }
-  const [progress, setProgress] = useState(null); // {done, total}
+  const radiusDragRef = useRef(false);
+  const exploringRef = useRef(false);
 
-  React.useEffect(() => {
-    if (!map) return;
-    const onRightClick = (e) => {
-      setPendingCenter([e.latlng.lat, e.latlng.lng]);
-      setError('');
-    };
-    const onMouseDown = (e) => {
-      // Right mouse button fallback
-      if (e?.originalEvent?.button === 2 && e?.latlng) {
-        setPendingCenter([e.latlng.lat, e.latlng.lng]);
-        setError('');
-      }
-    };
-    // Ensure the browser menu is suppressed for any right-click on the map container
-    const container = map.getContainer();
-    const prevent = (ev) => {
-      ev.preventDefault();
-    };
-    container.addEventListener('contextmenu', prevent, { capture: true });
-    map.on('contextmenu', onRightClick);
-    map.on('mousedown', onMouseDown);
-    return () => {
-      container.removeEventListener('contextmenu', prevent, { capture: true });
-      map.off('contextmenu', onRightClick);
-      map.off('mousedown', onMouseDown);
-    };
-  }, [map]);
+  const centerIcon = useMemo(
+    () =>
+      L.divIcon({
+        className: 'mf-center-icon',
+        html: `<div style="width:12px;height:12px;background:#000080;border:2px solid #fff;box-shadow:1px 1px 0 #000;"></div>`,
+        iconSize: [12, 12],
+        iconAnchor: [6, 6],
+      }),
+    []
+  );
 
-  // Backstop: prevent browser context menu when right-click originates within the Leaflet map,
-  // even if some overlay grabs the event first.
-  React.useEffect(() => {
-    if (!map) return;
-    const handler = (ev) => {
-      try {
-        const container = map.getContainer();
-        if (container && container.contains(ev.target)) {
-          ev.preventDefault();
-        }
-      } catch {}
-    };
-    document.addEventListener('contextmenu', handler, { capture: true });
-    return () => {
-      document.removeEventListener('contextmenu', handler, { capture: true });
-    };
-  }, [map]);
+  const handleIcon = useMemo(
+    () =>
+      L.divIcon({
+        className: 'mf-handle-icon',
+        html: `<div title="Drag to set radius" style="width:11px;height:11px;background:#c0c0c0;border:1px solid #000;box-shadow:inset 1px 1px 0 #fff, inset -1px -1px 0 #808080;cursor:ew-resize;"></div>`,
+        iconSize: [11, 11],
+        iconAnchor: [5, 5],
+      }),
+    []
+  );
 
-  const metersFromMiles = (mi) => mi * 1609.344;
-
-  function parseElevationToMeters(ele) {
-    if (ele == null) return null;
-    if (typeof ele === 'number') return ele; // assume meters
-    const raw = String(ele).trim();
-    // extract number and optional unit
-    const match = raw.match(/(-?\d+(?:[.,]\d+)?)(?:\s*(m|meters|meter|ft|feet|\'))?/i);
-    if (!match) return null;
-    let value = parseFloat(match[1].replace(',', '.'));
-    const unit = (match[2] || 'm').toLowerCase();
-    if (unit === 'ft' || unit === "'" || unit === 'feet') {
-      value = value * 0.3048;
-    }
-    // meters otherwise
-    return value;
-  }
-
-  const fetchPeaks = async (lat, lon, radiusM, { eleOnly = false, signal } = {}) => {
-    // Query Overpass API for natural=peak nodes within radius
-    // Optionally restrict to peaks that have an elevation tag to reduce payload on large searches
-    const eleFilter = eleOnly ? '["ele"]' : '';
-    const overpassQuery = `
-      [out:json][timeout:25];
-      node(around:${Math.floor(radiusM)},${lat},${lon})[natural=peak]${eleFilter};
-      out body qt;
-    `;
-    const endpoints = [
-      'https://overpass-api.de/api/interpreter',
-      'https://overpass.kumi.systems/api/interpreter',
-    ];
-    for (const url of endpoints) {
-      try {
-        const res = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: new URLSearchParams({ data: overpassQuery }),
-          signal,
-        });
-        if (!res.ok) throw new Error(`Overpass HTTP ${res.status}`);
-        const json = await res.json();
-        const peaks = (json.elements || [])
-          .filter((el) => el.type === 'node')
-          .map((el) => {
-            const elevationM = parseElevationToMeters(el.tags?.ele);
-            return {
-              id: el.id,
-              name: el.tags?.name || 'Unnamed peak',
-              lat: el.lat,
-              lon: el.lon,
-              elevation: elevationM ?? null,
-              eleRaw: el.tags?.ele,
-            };
-          });
-        return peaks;
-      } catch (e) {
-        // try next endpoint
-        // eslint-disable-next-line no-console
-        console.warn('Overpass error:', e.message);
-      }
-    }
-    throw new Error('All Overpass endpoints failed');
-  };
-
-  // Overpass via bbox tiles for large radii
-  function kmPerDegLonAtLat(latDeg) {
-    return 111.32 * Math.cos((latDeg * Math.PI) / 180);
-  }
-
-  function clamp(v, min, max) {
-    return Math.max(min, Math.min(max, v));
-  }
-
-  function buildTilesForCircle(lat, lon, radiusM, tileKm = 75) {
-    const radiusKm = radiusM / 1000;
-    const kmPerDegLat = 111.32;
-    const kLon = kmPerDegLonAtLat(lat) || 1e-6; // avoid div by zero near poles
-    const dLat = radiusKm / kmPerDegLat;
-    const dLon = radiusKm / kLon;
-    let south = clamp(lat - dLat, -89.9, 89.9);
-    let north = clamp(lat + dLat, -89.9, 89.9);
-    let west = lon - dLon;
-    let east = lon + dLon;
-
-    // Normalize lons into [-180, 180]
-    const norm = (x) => {
-      let v = x;
-      while (v < -180) v += 360;
-      while (v > 180) v -= 360;
-      return v;
-    };
-    west = norm(west);
-    east = norm(east);
-
-    // Determine tile size in degrees
-    const latTileDeg = Math.max(tileKm / kmPerDegLat, 0.05);
-    const lonTileDeg = Math.max(tileKm / kLon, 0.05);
-
-    const tiles = [];
-    const addTilesForSpan = (w, e) => {
-      for (let y = south; y < north; y += latTileDeg) {
-        const y2 = Math.min(y + latTileDeg, north);
-        for (let x = w; x < e; x += lonTileDeg) {
-          const x2 = Math.min(x + lonTileDeg, e);
-          tiles.push({ s: y, w: x, n: y2, e: x2 });
-        }
-      }
-    };
-
-    if (east >= west) {
-      addTilesForSpan(west, east);
-    } else {
-      // wraps antimeridian -> split into [west..180] and [-180..east]
-      addTilesForSpan(west, 180);
-      addTilesForSpan(-180, east);
-    }
-    return tiles;
-  }
-
-  async function fetchTileBBox(tile, { eleOnly = true, signal } = {}) {
-    const { s, w, n, e } = tile;
-    const eleFilter = eleOnly ? '["ele"]' : '';
-    const query = `
-      [out:json][timeout:25];
-      node(${s},${w},${n},${e})[natural=peak]${eleFilter};
-      out body qt;
-    `;
-    const endpoints = [
-      'https://overpass-api.de/api/interpreter',
-      'https://overpass.kumi.systems/api/interpreter',
-    ];
-    let lastErr;
-    for (const url of endpoints) {
-      try {
-        const res = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: new URLSearchParams({ data: query }),
-          signal,
-        });
-        if (!res.ok) throw new Error(`Overpass HTTP ${res.status}`);
-        const json = await res.json();
-        const peaks = (json.elements || [])
-          .filter((el) => el.type === 'node')
-          .map((el) => {
-            const elevationM = parseElevationToMeters(el.tags?.ele);
-            return {
-              id: el.id,
-              name: el.tags?.name || 'Unnamed peak',
-              lat: el.lat,
-              lon: el.lon,
-              elevation: elevationM ?? null,
-              eleRaw: el.tags?.ele,
-            };
-          });
-        return peaks;
-      } catch (e) {
-        lastErr = e;
-        // eslint-disable-next-line no-console
-        console.warn('Overpass tile error:', e.message);
-      }
-    }
-    throw lastErr || new Error('All Overpass endpoints failed for tile');
-  }
-
-  // Small promise pool for limited concurrency
-  async function withConcurrency(items, limit, worker) {
-    const ret = [];
-    let i = 0;
-    const active = new Set();
-    async function runOne(idx) {
-      const p = worker(items[idx]).then((r) => {
-        ret[idx] = r;
-      }).finally(() => {
-        active.delete(p);
+  const rankIconFor = useMemo(() => {
+    const cache = new Map();
+    return (index) => {
+      if (cache.has(index)) return cache.get(index);
+      const color = rankColor(index);
+      const icon = L.divIcon({
+        className: 'mf-rank-icon',
+        html: `<div style="width:20px;height:20px;background:${color};border:1px solid #000;display:grid;place-items:center;font:bold 11px 'MS Sans Serif',Tahoma,sans-serif;color:#000;box-shadow:1px 1px 0 rgba(0,0,0,.45);">${index + 1}</div>`,
+        iconSize: [20, 20],
+        iconAnchor: [10, 10],
       });
-      active.add(p);
-      return p;
-    }
-    while (i < items.length) {
-      while (active.size < limit && i < items.length) {
-        await runOne(i++);
-      }
-      if (active.size >= limit) {
-        await Promise.race(active);
-      }
-    }
-    await Promise.all(active);
-    return ret;
-  }
+      cache.set(index, icon);
+      return icon;
+    };
+  }, []);
 
-  // Simple streaming top-N by elevation (meters). Missing elevation treated as -Infinity.
-  function topNByElevation(items, N) {
-    const best = [];
-    for (const it of items) {
-      const e = typeof it.elevation === 'number' ? it.elevation : -Infinity;
-      if (best.length < N) {
-        best.push(it);
-        // keep descending by elevation
-        best.sort((a, b) => (b.elevation ?? -Infinity) - (a.elevation ?? -Infinity));
-      } else if (e > (best[best.length - 1].elevation ?? -Infinity)) {
-        best[best.length - 1] = it;
-        best.sort((a, b) => (b.elevation ?? -Infinity) - (a.elevation ?? -Infinity));
-      }
-    }
-    return best;
-  }
+  const radiusMeters = center ? metersFromMiles(radiusMiles) : 0;
+  const handlePos = center ? handleLatLng(center, radiusMeters) : null;
 
-  // Grid-based simplification: keep the highest-elevation peak per cell
-  function simplifyByGrid(peaks, cellDeg) {
-    const cellMap = new Map();
-    for (const p of peaks) {
-      const key = `${Math.floor(p.lat / cellDeg)},${Math.floor(p.lon / cellDeg)}`;
-      const cur = cellMap.get(key);
-      const e = typeof p.elevation === 'number' ? p.elevation : -Infinity;
-      const curE = cur && typeof cur.elevation === 'number' ? cur.elevation : -Infinity;
-      if (!cur || e > curE) cellMap.set(key, p);
-    }
-    return Array.from(cellMap.values());
-  }
-
-  const runSearch = async () => {
-    if (!center) {
-      setError('Please confirm a location first.');
-      return;
-    }
-    setLoading(true);
-    setError('');
-    setProgress(null);
-
-    // Cancel any in-flight search
+  const clearSearch = () => {
     if (abortRef.current) {
-      try { abortRef.current.abort(); } catch {}
-    }
-    const controller = new AbortController();
-    abortRef.current = controller;
-    try {
-      const radiusM = metersFromMiles(radiusMiles);
-      const largeRadiusEleFilterMiles = 200; // apply ele-only filter for large searches
-      const simplifyThresholdMiles = 120; // start simplifying for bigger radii
-      const useEleOnly = radiusMiles >= largeRadiusEleFilterMiles;
-      let ranked = [];
-
-      if (radiusMiles < 100) {
-        // For small/medium radii, a single around() query is faster
-        let peaks = await fetchPeaks(center[0], center[1], radiusM, { eleOnly: useEleOnly, signal: controller.signal });
-        if (useEleOnly && peaks.length < 2 * N) {
-          const extra = await fetchPeaks(center[0], center[1], radiusM, { eleOnly: false, signal: controller.signal });
-          const seen = new Set(peaks.map((p) => p.id || `${p.lat},${p.lon}`));
-          for (const p of extra) {
-            const key = p.id || `${p.lat},${p.lon}`;
-            if (!seen.has(key)) peaks.push(p);
-          }
-        }
-        const withEle = peaks.filter((p) => typeof p.elevation === 'number');
-        let candidates = withEle.length > 0 ? withEle : peaks;
-        if (radiusMiles >= simplifyThresholdMiles && candidates.length > 200) {
-          const cellKm = Math.min(Math.max(radiusMiles * 1.609 / 15, 8), 40);
-          const cellDeg = cellKm / 111;
-          candidates = simplifyByGrid(candidates, cellDeg);
-        }
-        const withDist = candidates
-          .map((p) => ({ ...p, distance: haversineMeters(center, [p.lat, p.lon]) }))
-          .filter((p) => p.distance <= radiusM);
-        ranked = topNByElevation(withDist, N);
-      } else {
-        // Large radius strategy: tile bbox queries with concurrency and cache
-        const tiles = buildTilesForCircle(center[0], center[1], radiusM, Math.min(120, Math.max(60, radiusMiles * 1.609 / 8)));
-        setProgress({ done: 0, total: tiles.length });
-        const seenIds = new Set();
-        let best = [];
-
-        const now = Date.now();
-        const staleMs = 10 * 60 * 1000; // 10 minutes cache
-
-        let done = 0;
-        const updateProgress = () => setProgress({ done: ++done, total: tiles.length });
-
-        const resultsPerTile = await withConcurrency(tiles, 6, async (tile) => {
-          const key = `${tile.s.toFixed(4)},${tile.w.toFixed(4)},${tile.n.toFixed(4)},${tile.e.toFixed(4)}`;
-          let items;
-          const cached = tileCacheRef.current.get(key);
-          if (cached && (now - cached.ts) < staleMs) {
-            items = cached.items;
-          } else {
-            items = await fetchTileBBox(tile, { eleOnly: true, signal: controller.signal });
-            tileCacheRef.current.set(key, { ts: Date.now(), items });
-          }
-          updateProgress();
-          // Stream into top-N
-          for (const p of items) {
-            // cheap dedupe
-            const idKey = p.id || `${p.lat},${p.lon}`;
-            if (seenIds.has(idKey)) continue;
-            // distance filter to keep within circle
-            const dist = haversineMeters(center, [p.lat, p.lon]);
-            if (dist > radiusM) continue;
-            seenIds.add(idKey);
-            const e = typeof p.elevation === 'number' ? p.elevation : -Infinity;
-            const enriched = { ...p, distance: dist };
-            if (best.length < N) {
-              best.push(enriched);
-              best.sort((a, b) => (b.elevation ?? -Infinity) - (a.elevation ?? -Infinity));
-            } else if (e > (best[best.length - 1].elevation ?? -Infinity)) {
-              best[best.length - 1] = enriched;
-              best.sort((a, b) => (b.elevation ?? -Infinity) - (a.elevation ?? -Infinity));
-            }
-          }
-          // periodically update UI with current best
-          setResults([...best]);
-          return true;
-        });
-        ranked = best;
-      }
-
-      setResults(ranked);
-    } catch (e) {
-      // Ignore abort/cancel errors (user-initiated)
-      if (controller.signal?.aborted || e?.name === 'AbortError') {
-        // no-op
-      } else {
-        setError(e.message || 'Search failed.');
-      }
-    } finally {
-      setProgress(null);
-      setLoading(false);
-      if (abortRef.current === controller) abortRef.current = null;
-    }
-  };
-
-  const resetAll = () => {
-    // Abort any in-flight search
-    if (abortRef.current) {
-      try { abortRef.current.abort(); } catch {}
+      abortRef.current.abort();
       abortRef.current = null;
     }
-    setPendingCenter(null);
     setCenter(null);
     setResults([]);
+    setResultsHidden(false);
     setError('');
-    setProgress(null);
+    setNote('');
+    setStatus('');
     setLoading(false);
   };
 
-  const hasRadius = center && radiusMiles && radiusMiles > 0;
-  const radiusMeters = hasRadius ? metersFromMiles(radiusMiles) : 0;
-
-  // Auto-fit initial view if no center picked: show Everest-ish
-  const initialCenter = center || pendingCenter || [27.9881, 86.925];
-
-  // Gold icon for the confirmed center marker
-  const centerIcon = React.useMemo(() => {
-    return L.divIcon({
-      className: 'center-gold-marker',
-      html: `
-        <div style="
-          width: 18px;
-          height: 18px;
-          border-radius: 50%;
-          background: gold;
-          border: 2px solid #b8860b; /* dark goldenrod */
-          box-shadow: 0 0 4px rgba(0,0,0,0.5);
-        "></div>
-      `,
-      iconSize: [18, 18],
-      iconAnchor: [9, 9],
+  const fitCircleInView = (lat, lon, miles) => {
+    if (!map) return;
+    map.invalidateSize();
+    // Pad the geographic bounds so the rim isn't flush with the window edge.
+    const padFactor = miles >= 400 ? 1.35 : miles >= 150 ? 1.25 : 1.18;
+    const bounds = L.latLng(lat, lon).toBounds(
+      metersFromMiles(miles) * padFactor
+    );
+    const screenPad = miles >= 400 ? 56 : miles >= 150 ? 44 : 36;
+    map.fitBounds(bounds, {
+      padding: [screenPad, screenPad],
+      // Cap how close we get; never force a close-up on big circles.
+      maxZoom: miles >= 500 ? 5 : miles >= 250 ? 6 : miles >= 120 ? 8 : 10,
+      animate: true,
     });
-  }, []);
-
-  // Prebuild marker icons for ranks 1..5
-  const rankColors = ['#FFD700', '#C0C0C0', '#CD7F32', '#4A90E2', '#50C878'];
-  const rankIcons = React.useMemo(() => {
-    const makeIcon = (rank, color) => L.divIcon({
-      html: `
-        <div style="position: relative; transform: translate(-50%, -100%);">
-          <div style="
-            width: 26px; height: 26px; border-radius: 50%;
-            background: ${color};
-            border: 2px solid rgba(0,0,0,0.25);
-            box-shadow: 0 2px 6px rgba(0,0,0,0.25);
-            display: grid; place-items: center;
-            color: #222; font-weight: 800; font-size: 13px;
-          ">${rank}</div>
-        </div>
-      `,
-      className: 'rank-marker',
-      iconSize: [26, 26],
-      iconAnchor: [13, 26],
-    });
-    return rankColors.map((c, i) => makeIcon(i + 1, c));
-  }, []);
-
-  // Component to catch Leaflet map events reliably
-  const MapEventCatcher = ({ onPick }) => {
-    useMapEvents({
-      contextmenu(e) {
-        if (e?.latlng) onPick(e.latlng);
-      },
-      mousedown(e) {
-        if (e?.originalEvent?.button === 2 && e?.latlng) onPick(e.latlng);
-      },
-      click(e) {
-        // Fallback: allow Shift/Ctrl/Meta + click to pick
-        const oe = e?.originalEvent;
-        if ((oe?.shiftKey || oe?.ctrlKey || oe?.metaKey) && e?.latlng) onPick(e.latlng);
-      },
-    });
-    return null;
   };
 
+  const exploreRandom = async () => {
+    if (exploringRef.current) return;
+    exploringRef.current = true;
+    setError('');
+    setNote('');
+    setStatus('Picking a random region…');
+    try {
+      const spot = await pickExploreSpot();
+      setCenter([spot.lat, spot.lon]);
+      setRadiusMiles(spot.radiusMiles);
+      setStatus(`Near ${spot.name} · ${spot.radiusMiles} mi`);
+      fitCircleInView(spot.lat, spot.lon, spot.radiusMiles);
+    } catch (exploreError) {
+      setError(exploreError?.message || 'Explore failed.');
+      setStatus('Explore failed');
+    } finally {
+      exploringRef.current = false;
+    }
+  };
+
+  const runSearch = async () => {
+    if (!center) {
+      setError('Click the map to place a center first.');
+      return;
+    }
+    if (abortRef.current) abortRef.current.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setLoading(true);
+    setError('');
+    setNote('');
+    setResults([]);
+    setResultsHidden(false);
+    setStatus('Reading peak maps…');
+
+    try {
+      fitCircleInView(center[0], center[1], radiusMiles);
+      const outcome = await searchPeaks({
+        lat: center[0],
+        lon: center[1],
+        radiusMeters,
+        limit: topN,
+        signal: controller.signal,
+        onUpdate: (peaks, nextStatus) => {
+          if (controller.signal.aborted) return;
+          setResults(peaks);
+          setStatus(nextStatus);
+        },
+      });
+      if (controller.signal.aborted) return;
+      setResults(outcome.peaks);
+      setNote(outcome.note || '');
+      setStatus(outcome.peaks.length ? `Found ${outcome.peaks.length}` : 'No peaks in range');
+      if (outcome.peaks.length === 0) setError('No peaks in this circle.');
+    } catch (searchError) {
+      if (controller.signal.aborted || searchError?.name === 'AbortError') return;
+      setError(searchError?.message || 'Search failed.');
+      setStatus('Failed');
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setLoading(false);
+      }
+    }
+  };
+
+  const ranked = results
+    .slice()
+    .sort((a, b) => b.elevation - a.elevation || a.distance - b.distance)
+    .slice(0, topN);
+
+  const statusHint = !center
+    ? 'Click to place center · drag map to pan · Shift-drag to draw radius'
+    : 'Click to move center · drag map to pan · drag rim/□ to resize';
+
   return (
-    <div
-      style={{ position: 'relative', width: '100%', height: '100%' }}
-      onContextMenu={(e) => e.preventDefault()}
-      onContextMenuCapture={(e) => e.preventDefault()}
-    >
-      <Controls>
-        {!center && (
-          <div style={{ fontSize: 12, lineHeight: 1.4 }}>
-            <div><strong>Step 1:</strong> Right-click on the map to pick a location.</div>
-            {pendingCenter && (
-              <div style={{ marginTop: 6, display: 'flex', gap: 8, alignItems: 'center' }}>
-                <button onClick={() => setCenter(pendingCenter)}>Confirm location</button>
-                <button onClick={() => setPendingCenter(null)}>Reset</button>
-                <span>
-                  {pendingCenter[0].toFixed(4)}, {pendingCenter[1].toFixed(4)}
-                </span>
-              </div>
-            )}
-          </div>
-        )}
-
+    <Shell>
+      <LeafletFixes />
+      <Toolbar>
+        <ToolLabel>
+          Radius
+          <WinInput
+            $width="56px"
+            type="number"
+            min={0.5}
+            max={2000}
+            step={0.5}
+            value={Number(radiusMiles.toFixed(1))}
+            onChange={(event) => {
+              setRadiusMiles(clampRadiusMiles(Number(event.target.value)));
+            }}
+          />
+          mi
+        </ToolLabel>
+        <ToolLabel>
+          Top
+          <WinInput
+            $width="40px"
+            type="number"
+            min={TOP_N_MIN}
+            max={TOP_N_MAX}
+            step={1}
+            value={topN}
+            onChange={(event) => setTopN(clampTopN(event.target.value))}
+          />
+        </ToolLabel>
+        <Button onClick={runSearch} disabled={loading || !center}>
+          {loading ? 'Searching…' : 'Search'}
+        </Button>
+        <Button onClick={exploreRandom} disabled={loading}>
+          Explore
+        </Button>
+        <Button onClick={clearSearch} disabled={!center && !loading && ranked.length === 0}>
+          {loading ? 'Cancel' : 'Clear'}
+        </Button>
         {center && (
-          <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
-            <Field>
-              Center
-              <input
-                type="text"
-                readOnly
-                value={`${center[0].toFixed(4)}, ${center[1].toFixed(4)}`}
-                style={{ width: 160 }}
-              />
-            </Field>
-            <Field>
-              Radius (miles)
-              <input
-                type="number"
-                min={1}
-                max={2000}
-                value={radiusMiles}
-                onChange={(e) => setRadiusMiles(Number(e.target.value))}
-                style={{ width: 80 }}
-              />
-            </Field>
-            <button onClick={runSearch} disabled={loading}>
-              {loading ? 'Searching…' : `Find top ${N}`}
-            </button>
-            <button onClick={resetAll}>
-              {loading ? 'Cancel / Start over' : 'Start over'}
-            </button>
-            <span style={{ fontSize: 12 }}>
-              {results.length > 0 ? `Found: ${results.length}` : ''}
-            </span>
-            {progress && (
-              <span style={{ fontSize: 12 }}>
-                Tiles: {progress.done}/{progress.total}
-              </span>
-            )}
-          </div>
+          <span style={{ color: '#000' }}>
+            {center[0].toFixed(3)}, {center[1].toFixed(3)}
+          </span>
         )}
-        {error && (
-          <div style={{ color: 'crimson', fontSize: 12, marginLeft: 6 }}>{error}</div>
-        )}
-      </Controls>
+      </Toolbar>
 
-      {/* Ranked results panel */}
-      {results && results.length > 0 && (
-        <ResultsPanel>
-          <ResultsHeader>
-            <div><strong>Top {Math.min(results.length, 5)} peaks</strong></div>
-            {center && (
-              <div style={{ fontSize: 12, color: '#555' }}>
-                within ~{radiusMiles} mi
-              </div>
-            )}
-          </ResultsHeader>
-          {results
-            .slice()
-            .sort((a, b) => (b.elevation ?? -Infinity) - (a.elevation ?? -Infinity))
-            .slice(0, 5)
-            .map((m, idx) => (
-              <ResultItem
-                key={`${m.id || m.name}-${idx}`}
-                onClick={() => {
-                  try {
-                    if (map) {
-                      const targetZoom = Math.max(map.getZoom?.() || 9, 11);
-                      map.flyTo([m.lat, m.lon], targetZoom, { duration: 1.1 });
-                    }
-                  } catch {}
-                }}
-                style={{ cursor: map ? 'pointer' : 'default' }}
-              >
-                <RankBadge style={{ background: rankColors[idx] }}>
-                  {idx + 1}
-                </RankBadge>
-                <div>
-                  <Name>{m.name}</Name>
-                  <Meta>
-                    Elev: {typeof m.elevation === 'number' ? `${Math.round(m.elevation)} m` : (m.eleRaw || 'unknown')}
-                    {center && (
-                      <>
-                        {' '}• Dist: {(haversineMeters(center, [m.lat, m.lon]) / 1609.344).toFixed(1)} mi
-                      </>
-                    )}
-                  </Meta>
-                </div>
-                <div style={{ fontWeight: 700, fontSize: 13 }}>
-                  {typeof m.elevation === 'number' ? `${Math.round(m.elevation * 3.28084)} ft` : ''}
-                </div>
-              </ResultItem>
-            ))}
-        </ResultsPanel>
-      )}
-
-      <MapContainer
-        center={initialCenter}
-        zoom={center ? 9 : 5}
-        style={{ height: '100%', width: '100%' }}
-        whenCreated={setMap}
-        onContextMenu={(e) => {
-          // Prevent the browser context menu so Leaflet's 'contextmenu' event is usable
-          e.preventDefault();
-        }}
-      >
-        <MapEventCatcher
-          onPick={(latlng) => {
-            setPendingCenter([latlng.lat, latlng.lng]);
-            setError('');
-          }}
-        />
-        <TileLayer
-          attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OSM</a>'
-          url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-        />
-
-        {/* Pending marker (before confirm) */}
-        {pendingCenter && !center && (
-          <Marker position={pendingCenter}>
-            <Popup>
-              Pending location<br />
-              {pendingCenter[0].toFixed(4)}, {pendingCenter[1].toFixed(4)}
-              <br />Right-click elsewhere to move. Click Confirm to continue.
-            </Popup>
-          </Marker>
-        )}
-
-        {/* Confirmed center marker */}
-        {center && (
-          <Marker position={center} icon={centerIcon}>
-            <Popup>
-              Selected location<br />
-              {center[0].toFixed(4)}, {center[1].toFixed(4)}
-            </Popup>
-          </Marker>
-        )}
-
-        {/* Search radius */}
-        {center && radiusMeters > 0 && (
-          <Circle center={center} radius={radiusMeters} />
-        )}
-
-        {/* Result markers with rank icons */}
-        {results
-          .slice()
-          .sort((a, b) => (b.elevation ?? -Infinity) - (a.elevation ?? -Infinity))
-          .slice(0, 5)
-          .map((m, idx) => (
+      <MapStage>
+        <MapContainer
+          center={[30, 10]}
+          zoom={2}
+          style={{ height: '100%', width: '100%' }}
+          ref={setMap}
+          zoomControl={false}
+          attributionControl
+        >
+          <MapInvalidator />
+          <ZoomControl position="bottomright" />
+          <MapInteractions
+            center={center}
+            radiusMiles={radiusMiles}
+            onPlaceCenter={(next) => {
+              setCenter(next);
+              setError('');
+              // Keep peak list/markers until the next Find.
+            }}
+            onRadiusMiles={(miles) => {
+              setRadiusMiles(miles);
+            }}
+            radiusDragRef={radiusDragRef}
+          />
+          <TileLayer
+            attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OSM</a>'
+            url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+          />
+          {center && (
+            <Circle
+              center={center}
+              radius={radiusMeters}
+              pathOptions={{
+                color: '#000080',
+                weight: 2,
+                fillColor: '#000080',
+                fillOpacity: 0.08,
+              }}
+            />
+          )}
+          {center && <Marker position={center} icon={centerIcon} />}
+          {center && handlePos && (
             <Marker
-              key={`${m.id || m.name}-${m.lat}-${m.lon}`}
-              position={[m.lat, m.lon]}
-              icon={rankIcons[idx]}
-            >
+              position={handlePos}
+              icon={handleIcon}
+              draggable
+              eventHandlers={{
+                drag: (event) => {
+                  radiusDragRef.current = true;
+                  const { lat, lng } = event.target.getLatLng();
+                  setRadiusMiles(
+                    clampRadiusMiles(milesFromMeters(haversineMeters(center, [lat, lng])))
+                  );
+                },
+                dragend: () => {
+                  radiusDragRef.current = false;
+                },
+              }}
+            />
+          )}
+          {ranked.map((peak, index) => (
+            <Marker key={peak.id} position={[peak.lat, peak.lon]} icon={rankIconFor(index)}>
               <Popup>
-                <strong>#{idx + 1} {m.name}</strong>
+                <strong>
+                  #{index + 1} {peak.name}
+                </strong>
                 <br />
-                Elevation: {typeof m.elevation === 'number' ? `${Math.round(m.elevation)} m (${Math.round(m.elevation * 3.28084)} ft)` : (m.eleRaw || 'unknown')}
-                <br />
-                Distance: {center ? (haversineMeters(center, [m.lat, m.lon]) / 1609.344).toFixed(1) : '?'} mi
+                {Math.round(peak.elevation)} m ({Math.round(peak.elevation * 3.28084)} ft)
+                {center
+                  ? ` · ${milesFromMeters(haversineMeters(center, [peak.lat, peak.lon])).toFixed(1)} mi`
+                  : ''}
               </Popup>
             </Marker>
           ))}
-      </MapContainer>
-    </div>
+        </MapContainer>
+
+        {ranked.length > 0 && (
+          <Results $collapsed={resultsHidden}>
+            <ResultsInner>
+              <ResultsTitle $collapsed={resultsHidden}>
+                <TitleText>Top {ranked.length}</TitleText>
+                {!resultsHidden && (
+                  <TitleMeta>{radiusMiles.toFixed(1)} mi</TitleMeta>
+                )}
+                <WinChromeBtn
+                  type="button"
+                  title={resultsHidden ? 'Show results' : 'Hide results'}
+                  aria-label={resultsHidden ? 'Show results' : 'Hide results'}
+                  onClick={() => setResultsHidden((value) => !value)}
+                >
+                  {resultsHidden ? '□' : '–'}
+                </WinChromeBtn>
+              </ResultsTitle>
+              {!resultsHidden && (
+                <ResultsList>
+                  {ranked.map((peak, index) => (
+                    <PeakRow
+                      key={peak.id}
+                      type="button"
+                      onClick={() => {
+                        if (map) {
+                          map.flyTo(
+                            [peak.lat, peak.lon],
+                            Math.max(map.getZoom() || 10, 12),
+                            { duration: 0.7 }
+                          );
+                        }
+                      }}
+                    >
+                      <Rank $color={rankColor(index)}>{index + 1}</Rank>
+                      <div>
+                        <div>{peak.name}</div>
+                        <small style={{ color: '#444' }}>
+                          {Math.round(peak.elevation)} m
+                          {center
+                            ? ` · ${milesFromMeters(
+                                haversineMeters(center, [peak.lat, peak.lon])
+                              ).toFixed(1)} mi`
+                            : ''}
+                          {peak.source === 'terrain' ? ' · terrain' : ''}
+                        </small>
+                      </div>
+                      <div style={{ fontWeight: 'bold', fontSize: 11 }}>
+                        {Math.round(peak.elevation * 3.28084)} ft
+                      </div>
+                    </PeakRow>
+                  ))}
+                </ResultsList>
+              )}
+            </ResultsInner>
+          </Results>
+        )}
+      </MapStage>
+
+      <StatusBar>
+        <StatusPane $flex="1 1 auto" $min="120px">
+          {error || note || status || statusHint}
+        </StatusPane>
+        <StatusPane>
+          {center ? `${radiusMiles.toFixed(1)} mi` : 'no center'}
+        </StatusPane>
+      </StatusBar>
+    </Shell>
   );
 };
 

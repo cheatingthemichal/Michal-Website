@@ -39,7 +39,14 @@ const useWindowNudge = (active = true) => {
       if (dx || dy) {
         setNudge((prev) => ({ x: prev.x + dx, y: prev.y + dy }));
       }
-      if (detail.arranged === true) {
+      if (detail.userSized && detail.width && detail.height) {
+        el.dataset.userSized = '1';
+        el.dataset.arranged = '';
+        setFrame({
+          width: Math.round(detail.width),
+          height: Math.round(detail.height),
+        });
+      } else if (detail.arranged === true) {
         el.dataset.arranged = '1';
         setFrame({
           width: Math.round(detail.width),
@@ -47,6 +54,7 @@ const useWindowNudge = (active = true) => {
         });
       } else if (detail.arranged === false) {
         el.dataset.arranged = '';
+        el.dataset.userSized = '';
         setFrame(null);
       }
     };

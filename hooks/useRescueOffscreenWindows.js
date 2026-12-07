@@ -127,97 +127,131 @@ const iconObstacle = (bounds) => {
   };
 };
 
-const naturalSize = (modal, rect) => {
-  const storedW = Number(modal.dataset.naturalWidth);
-  const storedH = Number(modal.dataset.naturalHeight);
-  if (modal.dataset.arranged === '1' && storedW > 8 && storedH > 8) {
-    return { width: storedW, height: storedH };
-  }
-  const width = Math.round(rect.width);
-  const height = Math.round(rect.height);
-  modal.dataset.naturalWidth = String(width);
-  modal.dataset.naturalHeight = String(height);
-  return { width, height };
+const raise = (modal) => {
+  if (!modal) return;
+  const others = [...document.querySelectorAll('[data-app]')]
+    .filter((el) => el !== modal);
+  others.sort((a, b) => (
+    Number(a.style.getPropertyValue('--stack') || 0)
+    - Number(b.style.getPropertyValue('--stack') || 0)
+  ));
+  others.forEach((el, index) => {
+    el.dataset.stack = '1';
+    el.style.setProperty('--stack', String(index + 1));
+  });
+  modal.dataset.stack = '1';
+  modal.style.setProperty('--stack', String(others.length + 1));
 };
 
-// Freeze the current pixel size for one frame so height: auto can ease
-// into the tidied size. The nudge itself is applied on the next frame,
-// which is the same motion as sliding a window back on screen.
-const lockCurrentBox = (modal, rect) => {
-  modal.style.transition = 'none';
-  modal.style.width = `${Math.round(rect.width)}px`;
-  modal.style.height = `${Math.round(rect.height)}px`;
-  modal.style.maxWidth = 'none';
-  modal.style.maxHeight = 'none';
+// Drop a size forced by an older arrange, without animating, then slide.
+const restoreFullSize = (windows) => {
+  const shrunk = windows.filter((modal) => (
+    modal.dataset.arranged === '1' && modal.dataset.userSized !== '1'
+  ));
+  if (!shrunk.length) return false;
+  shrunk.forEach((modal) => {
+    modal.dataset.resizing = '1';
+    modal.dataset.arranged = '';
+    modal.dispatchEvent(new CustomEvent('window-nudge', { detail: { arranged: false } }));
+  });
+  window.requestAnimationFrame(() => {
+    window.requestAnimationFrame(() => {
+      shrunk.forEach((modal) => {
+        modal.dataset.resizing = '';
+      });
+      arrangeWindows();
+    });
+  });
+  return true;
 };
 
 const arrangeWindows = () => {
+  if (document.querySelector('[data-app][data-resizing="1"]')) return;
   if (document.querySelector('[data-app][data-rescuing="1"]')) return;
 
   const bounds = safeBounds();
   const windows = visibleWindows();
   if (!windows.length) return;
+  if (restoreFullSize(windows)) return;
 
-  const keepSynthSize = window.innerWidth > 700;
   const measured = windows.map((modal) => {
     const rect = modal.getBoundingClientRect();
-    const size = naturalSize(modal, rect);
     return {
       modal,
       rect,
-      ...size,
-      lockSize: keepSynthSize && modal.getAttribute('data-app') === 'synth',
+      width: Math.round(rect.width),
+      height: Math.round(rect.height),
     };
   });
 
   const placed = planWindowLayout(
-    measured.map(({ width, height, lockSize }) => ({ width, height, lockSize })),
+    measured.map(({ modal, width, height }) => ({
+      width,
+      height,
+      id: modal.getAttribute('data-app'),
+    })),
     bounds,
     iconObstacle(bounds),
+    { mobile: window.innerWidth <= 700 },
   );
+
+  // The lowest window is in front, so each title bar above it can be clicked.
+  const order = placed
+    .map((box, index) => ({ index, y: box.y, x: box.x }))
+    .sort((a, b) => a.y - b.y || a.x - b.x);
+  order.forEach((entry, stack) => {
+    const modal = measured[entry.index].modal;
+    modal.dataset.stack = '1';
+    modal.style.setProperty('--stack', String(stack + 1));
+  });
 
   const moves = measured.map((item, index) => {
     const target = placed[index];
     const rawDx = Math.round(target.x - item.rect.left);
     const rawDy = Math.round(target.y - item.rect.top);
-    const dx = Math.abs(rawDx) < 2 ? 0 : rawDx;
-    const dy = Math.abs(rawDy) < 2 ? 0 : rawDy;
-    const sizeChanged = Math.abs(target.w - item.rect.width) > 2
-      || Math.abs(target.h - item.rect.height) > 2;
-    const wasArranged = item.modal.dataset.arranged === '1';
     return {
-      ...item, target, dx, dy, sizeChanged, wasArranged,
+      modal: item.modal,
+      dx: Math.abs(rawDx) < 2 ? 0 : rawDx,
+      dy: Math.abs(rawDy) < 2 ? 0 : rawDy,
     };
-  }).filter((item) => item.dx || item.dy || item.sizeChanged);
+  }).filter((item) => item.dx || item.dy);
 
   if (!moves.length) return;
 
-  moves.forEach((item) => {
-    markMoving(item.modal);
-    if (!item.sizeChanged) return;
-    item.modal.dataset.arranged = '1';
-    lockCurrentBox(item.modal, item.rect);
-  });
-
-  // Paint the current pixel box with the slide transition turned back on.
-  // The tidied position and size are applied on the next frame, so width and
-  // height ease the same way left and top already do.
-  window.getComputedStyle(document.body).width;
-  moves.forEach((item) => {
-    if (item.sizeChanged) item.modal.style.transition = '';
-  });
-
+  moves.forEach((item) => markMoving(item.modal));
   window.requestAnimationFrame(() => {
     moves.forEach((item) => {
-      const detail = { dx: item.dx, dy: item.dy };
-      if (item.sizeChanged || item.wasArranged) {
-        detail.width = item.target.w;
-        detail.height = item.target.h;
-        detail.arranged = true;
-      }
-      item.modal.dispatchEvent(new CustomEvent('window-nudge', { detail }));
+      item.modal.dispatchEvent(new CustomEvent('window-nudge', {
+        detail: { dx: item.dx, dy: item.dy },
+      }));
     });
   });
+};
+
+const MIN_W = 180;
+const MIN_H = 80;
+const resizeEnabled = () => window.innerWidth > 700;
+
+const edgeAt = (modal, x, y) => {
+  const rect = modal.getBoundingClientRect();
+  const fromLeft = x - rect.left;
+  const fromRight = rect.right - x;
+  const fromTop = y - rect.top;
+  const fromBottom = rect.bottom - y;
+  if (fromLeft < -1 || fromRight < -1 || fromTop < -1 || fromBottom < -1) return null;
+  const left = fromLeft <= 8 || (fromLeft <= 16 && (fromTop <= 16 || fromBottom <= 16));
+  const right = fromRight <= 8 || (fromRight <= 16 && (fromTop <= 16 || fromBottom <= 16));
+  const top = fromTop <= 5;
+  const bottom = fromBottom <= 12 || (fromBottom <= 16 && (fromLeft <= 16 || fromRight <= 16));
+  if (!left && !right && !top && !bottom) return null;
+  return { left, right, top, bottom };
+};
+
+const cursorFor = (edge) => {
+  if ((edge.left && edge.top) || (edge.right && edge.bottom)) return 'nwse-resize';
+  if ((edge.right && edge.top) || (edge.left && edge.bottom)) return 'nesw-resize';
+  if (edge.left || edge.right) return 'ew-resize';
+  return 'ns-resize';
 };
 
 const insideBottomBar = (target) => {
@@ -260,8 +294,122 @@ const resolveAction = (target) => {
 
 const useRescueOffscreenWindows = () => {
   useEffect(() => {
+    let drag = null;
+
+    const stopDragMouse = (event) => {
+      event.stopPropagation();
+      event.preventDefault();
+    };
+
+    const endDrag = () => {
+      if (!drag) return;
+      drag.modal.dataset.resizing = '';
+      document.body.removeAttribute('data-window-resize');
+      document.removeEventListener('mousedown', stopDragMouse, true);
+      drag = null;
+    };
+
+    const onPointerMove = (event) => {
+      if (!drag) {
+        if (!resizeEnabled()) {
+          if (document.body.dataset.windowResize) {
+            document.body.removeAttribute('data-window-resize');
+          }
+          return;
+        }
+        const modal = event.target instanceof Element
+          ? event.target.closest('[data-app]')
+          : null;
+        if (!modal || event.target.closest('button, a, input, textarea, select')) {
+          if (document.body.dataset.windowResize) {
+            document.body.removeAttribute('data-window-resize');
+          }
+          return;
+        }
+        const edge = edgeAt(modal, event.clientX, event.clientY);
+        if (edge) {
+          document.body.dataset.windowResize = '1';
+          document.body.style.setProperty('--window-resize', cursorFor(edge));
+        } else if (document.body.dataset.windowResize) {
+          document.body.removeAttribute('data-window-resize');
+        }
+        return;
+      }
+
+      const { edge, startX, startY, origW, origH, sentDx, sentDy } = drag;
+      let dx = 0;
+      let dy = 0;
+      let width = origW;
+      let height = origH;
+      if (edge.right) width = origW + (event.clientX - startX);
+      if (edge.bottom) height = origH + (event.clientY - startY);
+      if (edge.left) {
+        dx = event.clientX - startX;
+        width = origW - dx;
+      }
+      if (edge.top) {
+        dy = event.clientY - startY;
+        height = origH - dy;
+      }
+      if (width < MIN_W) {
+        if (edge.left) dx -= MIN_W - width;
+        width = MIN_W;
+      }
+      if (height < MIN_H) {
+        if (edge.top) dy -= MIN_H - height;
+        height = MIN_H;
+      }
+      width = Math.round(width);
+      height = Math.round(height);
+      dx = Math.round(dx);
+      dy = Math.round(dy);
+      drag.modal.dispatchEvent(new CustomEvent('window-nudge', {
+        detail: {
+          dx: dx - sentDx,
+          dy: dy - sentDy,
+          width,
+          height,
+          userSized: true,
+        },
+      }));
+      drag.sentDx = dx;
+      drag.sentDy = dy;
+    };
+
+    const onPointerUp = () => endDrag();
+
     const onPointerDown = (event) => {
       if (event.button !== 0) return;
+      const modal = event.target instanceof Element
+        ? event.target.closest('[data-app]')
+        : null;
+      const onControl = event.target instanceof Element
+        && event.target.closest('button, a, input, textarea, select');
+      if (modal && !onControl && resizeEnabled()) {
+        const edge = edgeAt(modal, event.clientX, event.clientY);
+        if (edge) {
+          event.preventDefault();
+          event.stopPropagation();
+          const rect = modal.getBoundingClientRect();
+          modal.dataset.resizing = '1';
+          document.body.dataset.windowResize = '1';
+          document.body.style.setProperty('--window-resize', cursorFor(edge));
+          document.addEventListener('mousedown', stopDragMouse, true);
+          raise(modal);
+          drag = {
+            modal,
+            edge,
+            startX: event.clientX,
+            startY: event.clientY,
+            origW: Math.round(rect.width),
+            origH: Math.round(rect.height),
+            sentDx: 0,
+            sentDy: 0,
+          };
+          return;
+        }
+      }
+
       const action = resolveAction(event.target);
       if (action.kind === 'none') return;
       if (action.kind === 'desktop') {
@@ -269,16 +417,39 @@ const useRescueOffscreenWindows = () => {
         return;
       }
       if (action.kind === 'one') {
+        raise(action.el);
         rescue(action.el);
         return;
       }
       if (action.kind === 'title') {
-        modalsByTitle(action.title).forEach(rescue);
+        modalsByTitle(action.title).forEach((item) => {
+          raise(item);
+          rescue(item);
+        });
       }
     };
 
-    document.addEventListener('pointerdown', onPointerDown);
-    return () => document.removeEventListener('pointerdown', onPointerDown);
+    const onClick = (event) => {
+      const action = resolveAction(event.target);
+      if (action.kind !== 'title') return;
+      window.requestAnimationFrame(() => {
+        modalsByTitle(action.title).forEach(raise);
+      });
+    };
+
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('pointermove', onPointerMove);
+    document.addEventListener('pointerup', onPointerUp);
+    document.addEventListener('pointercancel', onPointerUp);
+    document.addEventListener('click', onClick);
+    return () => {
+      endDrag();
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('pointermove', onPointerMove);
+      document.removeEventListener('pointerup', onPointerUp);
+      document.removeEventListener('pointercancel', onPointerUp);
+      document.removeEventListener('click', onClick);
+    };
   }, []);
 };
 

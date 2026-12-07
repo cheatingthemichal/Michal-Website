@@ -12,6 +12,20 @@ const AppChrome = createGlobalStyle`
     transition: left 0.35s ease, top 0.35s ease, width 0.35s ease, height 0.35s ease;
   }
 
+  /* Lower on the page means in front, so a title bar peeking out stays clickable. */
+  [data-app][data-stack="1"] {
+    z-index: var(--stack);
+  }
+
+  [data-app][data-resizing="1"] {
+    transition: none !important;
+  }
+
+  body[data-window-resize],
+  body[data-window-resize] * {
+    cursor: var(--window-resize) !important;
+  }
+
   @media (max-width: 700px) {
     html, body {
       position: fixed;

@@ -1,281 +1,235 @@
-// Pack open windows into the desktop so they stay on screen, avoid the
-// icon column when there is room, and do not cover one another.
+// Slide open windows off the icons without changing their size.
+// On a laptop they spread across the whole desktop so the right side is used
+// and they overlap only where a window would otherwise hang off the screen.
+// On a phone the readme sits in the top-right and may be clipped, which
+// leaves the bottom free for the other windows.
 const GAP = 10;
-const MIN_W = 168;
-const MIN_H = 112;
-const RELAX_W = 132;
-const RELAX_H = 88;
+const PEEK = 36;
 
-const widthOf = (region) => region.right - region.left;
-const heightOf = (region) => region.bottom - region.top;
+const intersects = (a, b) => (
+  a.x < b.x + b.w
+  && a.x + a.w > b.x
+  && a.y < b.y + b.h
+  && a.y + a.h > b.y
+);
 
-const scoreOf = (placed, items) => placed.reduce((sum, box, index) => {
-  const item = items[index];
-  if (!item.width || !item.height) return sum;
-  return sum + Math.min(box.w / item.width, box.h / item.height);
-}, 0);
-
-const iconSafeRegions = (bounds, obstacle) => {
-  if (!obstacle) return [];
-  const right = {
-    left: obstacle.right + GAP,
-    top: bounds.top,
-    right: bounds.right,
-    bottom: bounds.bottom,
-  };
-  const below = {
-    left: bounds.left,
-    top: obstacle.bottom + GAP,
-    right: bounds.right,
-    bottom: bounds.bottom,
-  };
-  return [right, below].filter((region) => widthOf(region) >= RELAX_W && heightOf(region) >= RELAX_H);
+const overlapArea = (a, b) => {
+  const width = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+  const height = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+  if (width <= 0 || height <= 0) return 0;
+  return width * height;
 };
 
-// Natural sizes on one shelf. Returns null when a window would have to shrink
-// or leave the region — the grid packer handles that case.
-const packShelf = (region, items) => {
-  const maxW = widthOf(region);
-  const maxH = heightOf(region);
-  if (maxW < MIN_W || maxH < MIN_H) return null;
-
-  let x = 0;
-  let y = 0;
-  let rowH = 0;
-  const placed = [];
-
-  for (const item of items) {
-    const w = item.width;
-    const h = item.height;
-    if (w > maxW + 0.5 || h > maxH + 0.5) return null;
-    if (x > 0 && x + w > maxW + 0.5) {
-      x = 0;
-      y += rowH + GAP;
-      rowH = 0;
-    }
-    if (y + h > maxH + 0.5) return null;
-    placed.push({
-      x: Math.round(region.left + x),
-      y: Math.round(region.top + y),
-      w: Math.round(w),
-      h: Math.round(h),
-    });
-    x += w + GAP;
-    rowH = Math.max(rowH, h);
-  }
-
-  return placed;
+const offscreenArea = (box, bounds) => {
+  const width = Math.min(box.x + box.w, bounds.right) - Math.max(box.x, bounds.left);
+  const height = Math.min(box.y + box.h, bounds.bottom) - Math.max(box.y, bounds.top);
+  const visible = Math.max(0, width) * Math.max(0, height);
+  return Math.max(0, box.w * box.h - visible);
 };
 
-const packGrid = (region, items, minW, minH) => {
-  const regionW = widthOf(region);
-  const regionH = heightOf(region);
-  const count = items.length;
-  if (!count || regionW < minW || regionH < minH) return null;
-
-  let best = null;
-  for (let cols = 1; cols <= count; cols += 1) {
-    const rows = Math.ceil(count / cols);
-    const cellW = (regionW - GAP * (cols - 1)) / cols;
-    const cellH = (regionH - GAP * (rows - 1)) / rows;
-    if (cellW < minW || cellH < minH) continue;
-
-    const stepX = Math.floor(cellW) + GAP;
-    const stepY = Math.floor(cellH) + GAP;
-    const placed = items.map((item, index) => {
-      const col = index % cols;
-      const row = Math.floor(index / cols);
-      return {
-        x: Math.round(region.left + col * stepX),
-        y: Math.round(region.top + row * stepY),
-        w: Math.round(Math.min(item.width, Math.floor(cellW))),
-        h: Math.round(Math.min(item.height, Math.floor(cellH))),
-      };
-    });
-    const score = scoreOf(placed, items);
-    if (!best || score > best.score) best = { placed, score };
-  }
-
-  return best ? compact(best.placed, items, region) : null;
-};
-
-// Equal cells leave empty bands when a row's windows are shorter than the
-// cell. Pull each row up under the one above it, and give leftover height
-// back to windows that were shortened.
-const compact = (placed, items, region) => {
-  const groups = new Map();
-  placed.forEach((box, index) => {
-    const key = box.y;
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(index);
+const hitsIcons = (box, obstacle) => {
+  if (!obstacle) return false;
+  return intersects(box, {
+    x: obstacle.left,
+    y: obstacle.top,
+    w: obstacle.right - obstacle.left,
+    h: obstacle.bottom - obstacle.top,
   });
-
-  const rows = [...groups.keys()].sort((a, b) => a - b).map((key) => {
-    const indexes = groups.get(key).sort((a, b) => placed[a].x - placed[b].x);
-    const used = Math.max(...indexes.map((index) => placed[index].h));
-    const want = Math.max(...indexes.map((index) => items[index].height));
-    return { indexes, used, want };
-  });
-
-  const gapSum = GAP * Math.max(rows.length - 1, 0);
-  let leftover = Math.floor(heightOf(region) - gapSum - rows.reduce((sum, row) => sum + row.used, 0));
-  if (leftover > 1) {
-    const needy = rows.filter((row) => row.want > row.used + 1);
-    const deficit = needy.reduce((sum, row) => sum + (row.want - row.used), 0);
-    needy.forEach((row) => {
-      const extra = deficit > 0 ? Math.floor(leftover * (row.want - row.used) / deficit) : 0;
-      row.used = Math.min(row.want, row.used + extra);
-    });
-  }
-
-  const next = placed.map((box) => ({ ...box }));
-  let y = region.top;
-  rows.forEach((row) => {
-    let x = region.left;
-    row.indexes.forEach((index) => {
-      next[index] = {
-        ...next[index],
-        x: Math.round(x),
-        y: Math.round(y),
-        h: Math.round(Math.min(items[index].height, row.used)),
-      };
-      x += next[index].w + GAP;
-    });
-    y += row.used + GAP;
-  });
-
-  const inside = next.every((box) => (
-    box.x >= region.left - 1
-    && box.y >= region.top - 1
-    && box.x + box.w <= region.right + 1
-    && box.y + box.h <= region.bottom + 1
-  ));
-  return inside ? next : placed;
 };
 
-const stack = (region, items) => {
-  const regionW = Math.max(widthOf(region), 80);
-  const regionH = Math.max(heightOf(region), 72);
-  const slotH = Math.max(
-    72,
-    Math.floor((regionH - GAP * (items.length - 1)) / items.length),
-  );
-  return items.map((item, index) => ({
-    x: Math.round(region.left),
-    y: Math.round(region.top + index * (slotH + GAP)),
-    w: Math.round(Math.min(item.width, regionW)),
-    h: Math.round(Math.min(item.height, slotH)),
+const titleStrip = (box) => ({
+  x: box.x,
+  y: box.y,
+  w: Math.min(box.w, 220),
+  h: PEEK,
+});
+
+const separationOf = (box, placed) => {
+  if (!placed.length) return 0;
+  return Math.min(...placed.map((other) => {
+    const dx = Math.max(0, Math.max(other.x - (box.x + box.w), box.x - (other.x + other.w)));
+    const dy = Math.max(0, Math.max(other.y - (box.y + box.h), box.y - (other.y + other.h)));
+    return dx + dy;
   }));
 };
 
-const shrinkHeightsToFit = (region, items) => {
-  const maxH = heightOf(region);
-  const floors = items.map((item) => (
-    item.lockSize ? Math.min(item.height, 240) : Math.min(item.height, RELAX_H)
-  ));
-  const gapSum = GAP * Math.max(items.length - 1, 0);
-  const floorSum = floors.reduce((sum, height) => sum + height, 0) + gapSum;
-  if (floorSum > maxH + 0.5) return null;
-
-  const naturalSum = items.reduce((sum, item) => sum + item.height, 0) + gapSum;
-  if (naturalSum <= maxH + 0.5) return items;
-
-  const extra = naturalSum - floorSum;
-  const room = maxH - floorSum;
-  return items.map((item, index) => {
-    const floor = floors[index];
-    const share = extra > 0 ? (item.height - floor) / extra : 0;
-    return { ...item, height: Math.round(floor + room * share) };
-  });
-};
-
-const leftoverRegions = (region, placed) => {
-  const rightEdge = Math.max(...placed.map((box) => box.x + box.w));
-  const bottomEdge = Math.max(...placed.map((box) => box.y + box.h));
-  const right = {
-    left: rightEdge + GAP,
-    top: region.top,
-    right: region.right,
-    bottom: region.bottom,
-  };
-  const below = {
-    left: region.left,
-    top: bottomEdge + GAP,
-    right: region.right,
-    bottom: region.bottom,
-  };
-  return [right, below].filter((spot) => widthOf(spot) >= RELAX_W && heightOf(spot) >= RELAX_H);
-};
-
-// Keep lockSize windows (the synth on a laptop) at their real width so the
-// keyboard does not collapse into the scrolling phone layout. Other windows
-// use whatever space is left.
-const layoutLocked = (region, items) => {
-  const lockedIdx = [];
-  const flexIdx = [];
-  items.forEach((item, index) => (item.lockSize ? lockedIdx : flexIdx).push(index));
-  if (!lockedIdx.length) return null;
-  if (lockedIdx.some((index) => items[index].width > widthOf(region) + 0.5)) return null;
-
-  const locked = lockedIdx.map((index) => items[index]);
-  let placedLocked = packShelf(region, locked);
-  if (!placedLocked) {
-    const shrunk = shrinkHeightsToFit(region, locked);
-    if (!shrunk) return null;
-    placedLocked = packShelf(region, shrunk);
-    if (!placedLocked) return null;
+const better = (score, best) => {
+  if (!best) return true;
+  for (let i = 0; i < score.length; i += 1) {
+    if (score[i] !== best[i]) return score[i] < best[i];
   }
+  return false;
+};
 
-  const placed = new Array(items.length);
-  lockedIdx.forEach((index, slot) => {
-    placed[index] = placedLocked[slot];
+const iconEdges = (bounds, obstacle) => ({
+  right: obstacle ? obstacle.right + GAP : bounds.left,
+  bottom: obstacle ? obstacle.bottom + GAP : bounds.top,
+});
+
+const placeBox = (item, x, y, bounds) => {
+  let nx = x;
+  let ny = y;
+  const fitsW = item.width <= bounds.right - bounds.left + 1;
+  const fitsH = item.height <= bounds.bottom - bounds.top + 1;
+  if (fitsW) {
+    nx = Math.min(Math.max(nx, bounds.left), bounds.right - item.width);
+  }
+  if (fitsH) {
+    ny = Math.min(Math.max(ny, bounds.top), bounds.bottom - item.height);
+  } else {
+    ny = Math.min(Math.max(ny, bounds.top), Math.max(bounds.top, bounds.bottom - PEEK));
+  }
+  return {
+    x: Math.round(nx),
+    y: Math.round(ny),
+    w: item.width,
+    h: item.height,
+  };
+};
+
+const scoreOf = (box, placed, bounds) => {
+  const coveredTitles = placed.reduce((sum, other) => sum + overlapArea(box, titleStrip(other)), 0);
+  const overlap = placed.reduce((sum, other) => sum + overlapArea(box, other), 0);
+  return [
+    offscreenArea(box, bounds),
+    coveredTitles,
+    overlap,
+    -separationOf(box, placed),
+    box.y,
+    box.x,
+  ];
+};
+
+const candidatesFor = (item, placed, bounds, edges) => {
+  const spots = [
+    { x: edges.right, y: bounds.top },
+    { x: bounds.right - item.width, y: bounds.top },
+    { x: edges.right, y: bounds.bottom - item.height },
+    { x: bounds.right - item.width, y: bounds.bottom - item.height },
+    { x: bounds.left, y: edges.bottom },
+    { x: bounds.right - item.width, y: edges.bottom },
+  ];
+  placed.forEach((other) => {
+    spots.push(
+      { x: other.x + other.w + GAP, y: other.y },
+      { x: other.x - item.width - GAP, y: other.y },
+      { x: other.x, y: other.y + other.h + GAP },
+      { x: bounds.right - item.width, y: other.y },
+      { x: other.x, y: other.y + PEEK },
+      { x: edges.right, y: other.y + PEEK },
+    );
   });
-  if (!flexIdx.length) return placed;
+  return spots;
+};
 
-  const flex = flexIdx.map((index) => items[index]);
+const chooseSpot = (item, placed, bounds, obstacle) => {
+  const edges = iconEdges(bounds, obstacle);
   let best = null;
-  leftoverRegions(region, placedLocked).forEach((spot) => {
-    const packed = packShelf(spot, flex)
-      || packGrid(spot, flex, MIN_W, MIN_H)
-      || packGrid(spot, flex, RELAX_W, RELAX_H);
-    if (!packed) return;
-    const score = scoreOf(packed, flex);
-    if (!best || score > best.score) best = { packed, score };
-  });
-  if (!best) return null;
+  let bestScore = null;
 
-  flexIdx.forEach((index, slot) => {
-    placed[index] = best.packed[slot];
+  candidatesFor(item, placed, bounds, edges).forEach((spot) => {
+    let box = placeBox(item, spot.x, spot.y, bounds);
+    if (hitsIcons(box, obstacle)) {
+      box = { ...box, x: Math.round(edges.right) };
+      if (hitsIcons(box, obstacle)) return;
+    }
+    const score = scoreOf(box, placed, bounds);
+    if (better(score, bestScore)) {
+      best = box;
+      bestScore = score;
+    }
+  });
+
+  if (best) return best;
+  return {
+    x: Math.round(edges.right),
+    y: Math.round(bounds.top),
+    w: item.width,
+    h: item.height,
+  };
+};
+
+const placeInOrder = (items, bounds, obstacle) => {
+  const order = items
+    .map((item, index) => ({ ...item, index }))
+    .sort((a, b) => (b.width * b.height) - (a.width * a.height));
+  const placed = new Array(items.length);
+  const boxes = [];
+  order.forEach((item) => {
+    const box = chooseSpot(item, boxes, bounds, obstacle);
+    placed[item.index] = box;
+    boxes.push(box);
   });
   return placed;
 };
 
-const packFlexible = (region, items) => (
-  packGrid(region, items, MIN_W, MIN_H)
-  || packGrid(region, items, RELAX_W, RELAX_H)
-);
+// Top-right, and only on a phone the right edge may hang off so the other
+// windows can use the bottom. The left edge stays clear of the icons.
+const placeMobileReadme = (item, bounds, edges) => {
+  const room = bounds.right - edges.right;
+  const x = item.width <= room
+    ? bounds.right - item.width
+    : edges.right;
+  return {
+    x: Math.round(x),
+    y: Math.round(bounds.top),
+    w: item.width,
+    h: item.height,
+  };
+};
 
-export const planWindowLayout = (items, bounds, obstacle) => {
+const cascadeTops = (items, top, bottom) => {
+  const maxTitle = bottom - PEEK;
   if (!items.length) return [];
+  if (items.length === 1) return [Math.round(Math.min(top, maxTitle))];
 
-  const regions = [...iconSafeRegions(bounds, obstacle), bounds];
+  let y = top;
+  const stacked = [];
+  let fits = true;
+  items.forEach((item) => {
+    if (y > maxTitle + 1) fits = false;
+    stacked.push(Math.min(y, maxTitle));
+    y += item.height + GAP;
+  });
+  if (fits) return stacked.map((value) => Math.round(value));
 
-  for (const region of regions) {
-    const shelf = packShelf(region, items);
-    if (shelf) return shelf;
+  const step = (maxTitle - top) / (items.length - 1);
+  return items.map((_, index) => Math.round(top + index * step));
+};
+
+const placeMobile = (items, bounds, obstacle) => {
+  const edges = iconEdges(bounds, obstacle);
+  const placed = new Array(items.length);
+  const readmeIndex = items.findIndex((item) => item.id === 'readme');
+  let below = edges.bottom;
+
+  if (readmeIndex >= 0) {
+    const box = placeMobileReadme(items[readmeIndex], bounds, edges);
+    placed[readmeIndex] = box;
+    below = Math.max(below, box.y + box.h + GAP);
   }
 
-  for (const region of regions) {
-    const locked = layoutLocked(region, items);
-    if (locked) return locked;
-  }
+  const rest = items
+    .map((item, index) => ({ ...item, index }))
+    .filter((item) => item.index !== readmeIndex);
+  const top = Math.min(below, bounds.bottom - PEEK);
+  cascadeTops(rest, top, bounds.bottom).forEach((y, index) => {
+    const item = rest[index];
+    const x = y + 1 >= edges.bottom ? bounds.left : edges.right;
+    placed[item.index] = {
+      x: Math.round(x),
+      y,
+      w: item.width,
+      h: item.height,
+    };
+  });
+  return placed;
+};
 
-  for (const region of regions) {
-    const packed = packFlexible(region, items);
-    if (packed) return packed;
-  }
-
-  return stack(bounds, items);
+export const planWindowLayout = (items, bounds, obstacle, options = {}) => {
+  if (!items.length) return [];
+  if (options.mobile) return placeMobile(items, bounds, obstacle);
+  return placeInOrder(items, bounds, obstacle);
 };
 
 export default planWindowLayout;

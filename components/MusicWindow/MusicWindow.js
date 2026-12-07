@@ -134,7 +134,7 @@ const MusicWindow = ({
           overflow: 'auto',
           // Keep this window above later siblings while Choose a Song is the top window.
           // React95 otherwise clears its z-index as soon as the song window becomes active.
-          zIndex: showSongModal && songInFront ? 1 : undefined,
+          zIndex: showSongModal && songInFront ? 30 : undefined,
           ...arrangedBox(frame),
         }}
         icon={<Computer variant="16x16_4" />}

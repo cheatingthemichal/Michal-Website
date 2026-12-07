@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { Modal, Button } from '@react95/core';
 import { Mmsys120 } from '@react95/icons';
 import styled from 'styled-components';
@@ -8,7 +8,7 @@ import { Instructions, Container } from './styles';
 import { useSharedAudioContext } from '../../context/AudioContextProvider';
 import { FaArrowDown, FaArrowUp } from 'react-icons/fa'; 
 import useIsMobile from '../../hooks/useIsMobile';
-import useWindowNudge from '../../hooks/useWindowNudge';
+import useWindowNudge, { arrangedBox } from '../../hooks/useWindowNudge';
 import { createLowPassFilter, createHighPassFilter, createBandPassFilter } from './SubComponents/filters';
 
 const ButtonContainer = styled.div`
@@ -63,6 +63,59 @@ const CODE_TO_KEY = {
   KeyI: '73',
 };
 
+const MAX_VOICES = 8;
+const MAX_PARTIALS = 16;
+const ATTACK = 0.04;
+const RELEASE = 0.08;
+const EMPTY_ACTIVE_OSCILLATORS = {};
+
+const identityCurve = new Float32Array(256);
+for (let i = 0; i < identityCurve.length; i++) {
+  identityCurve[i] = (i / (identityCurve.length - 1)) * 2 - 1;
+}
+
+const pulseCurveCache = new Map();
+const getPulseCurve = (width) => {
+  const clamped = Math.min(0.9, Math.max(0.1, width));
+  const key = Math.round(clamped * 200);
+  let curve = pulseCurveCache.get(key);
+  if (!curve) {
+    curve = new Float32Array(256);
+    const split = 256 * clamped;
+    for (let i = 0; i < curve.length; i++) {
+      curve[i] = i < split ? -1 : 1;
+    }
+    pulseCurveCache.set(key, curve);
+  }
+  return curve;
+};
+
+const asMono = (node) => {
+  node.channelCount = 1;
+  node.channelCountMode = 'explicit';
+  return node;
+};
+
+// High-pass strips a DC offset, and a silent biquad/compressor then falls into
+// denormal floats. That pegs the audio thread, and the next note or slider
+// call waits on it — which is the multi-second cursor freeze.
+const createNoiseFloor = (ctx) => {
+  const length = Math.max(1, Math.floor(ctx.sampleRate));
+  const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < length; i++) {
+    data[i] = Math.random() * 2 - 1;
+  }
+  const source = ctx.createBufferSource();
+  source.buffer = buffer;
+  source.loop = true;
+  const gain = asMono(ctx.createGain());
+  gain.gain.value = 1e-5;
+  source.connect(gain);
+  source.start();
+  return { source, gain };
+};
+
 const placeSynthWindow = () => {
   if (typeof window === 'undefined') return { x: 0, y: 40 };
   const viewport = window.innerWidth;
@@ -73,12 +126,10 @@ const placeSynthWindow = () => {
   };
 };
 
-const MAX_VOICES = 20; 
-
 const Synth = ({ onClose }) => {
   const isMobile = useIsMobile();
   const [windowOffset, setWindowOffset] = useState(placeSynthWindow);
-  const [windowRef, nudge] = useWindowNudge();
+  const [windowRef, nudge, frame] = useWindowNudge();
   const [silentAudio, setSilentAudio] = useState(null);
 
   useEffect(() => {
@@ -91,7 +142,7 @@ const Synth = ({ onClose }) => {
   const [waveform, setWaveform] = useState('sine');
   const [pulseWidth, setPulseWidth] = useState(0.5);
   const [additiveMode, setAdditiveMode] = useState('off');
-  const [numPartials, setNumPartials] = useState(50);
+  const [numPartials, setNumPartials] = useState(8);
   const [distPartials, setDistPartials] = useState(50);
   const [amMode, setAmMode] = useState('off');
   const [amFrequency, setAmFrequency] = useState(250);
@@ -115,23 +166,30 @@ const Synth = ({ onClose }) => {
 
   // Keep track of currently pressed keys to prevent multiple voices for same key
   const keysDownRef = useRef(new Set());
-  const activeVoicesRef = useRef([]);
-  const voiceIdCounterRef = useRef(0);
+  const poolRef = useRef([]);
+  const modulatorsRef = useRef({});
   const triggerNoteRef = useRef(() => {});
   const releaseNoteRef = useRef(() => {});
   const arrowKeyRef = useRef(() => {});
   const focusedSliderRef = useRef(null);
-  const denormalRef = useRef(null);
+  const noiseRef = useRef(null);
+  const audioContextRef = useRef(null);
+  const appliedParamsRef = useRef({});
+  const paramFrameRef = useRef(0);
+  const applyAudioParamsRef = useRef(() => {});
 
   const compressorRef = useRef(null);
   const masterGainRef = useRef(null);
   const notesBusRef = useRef(null);
+  const wetGainRef = useRef(null);
+  const dryGainRef = useRef(null);
 
   const lowPassRef = useRef(null);
   const highPassRef = useRef(null);
   const bandPassRef = useRef(null);
 
   const audioContext = useSharedAudioContext();
+  audioContextRef.current = audioContext;
 
   const parametersRef = useRef({
     waveform,
@@ -181,36 +239,92 @@ const Synth = ({ onClose }) => {
   // Initialize audio chain once
   useEffect(() => {
     if (audioContext && !masterGainRef.current) {
-      const masterGain = audioContext.createGain();
+      const masterGain = asMono(audioContext.createGain());
       masterGain.gain.setValueAtTime(volume, audioContext.currentTime);
 
       const compressor = audioContext.createDynamicsCompressor();
       compressor.threshold.setValueAtTime(-50, audioContext.currentTime);
 
-      const lowPass = createLowPassFilter(audioContext, lpFrequency);
-      const highPass = createHighPassFilter(audioContext, hpFrequency);
-      const bandPass = createBandPassFilter(audioContext, bpFrequency, bpQ);
+      const lowPass = asMono(createLowPassFilter(audioContext, lpFrequency));
+      const highPass = asMono(createHighPassFilter(audioContext, hpFrequency));
+      const bandPass = asMono(createBandPassFilter(audioContext, bpFrequency, bpQ));
 
-      const notesBus = audioContext.createGain();
+      const notesBus = asMono(audioContext.createGain());
       notesBus.gain.setValueAtTime(1, audioContext.currentTime);
+      const wetGain = asMono(audioContext.createGain());
+      const dryGain = asMono(audioContext.createGain());
+      wetGain.gain.value = 1;
+      dryGain.gain.value = 0;
 
-      // Tiny constant keeps the filter chain out of denormal floats, which
-      // can pin a CPU core for the whole time a filtered note is sounding.
-      const denormalBias = audioContext.createConstantSource();
-      denormalBias.offset.value = 1e-7;
-      denormalBias.connect(notesBus);
-      denormalBias.start();
-      denormalRef.current = denormalBias;
+      const noise = createNoiseFloor(audioContext);
+      noise.gain.connect(notesBus);
+      noise.gain.connect(highPass);
+      noise.gain.connect(bandPass);
+      noise.gain.connect(compressor);
+      noiseRef.current = noise;
 
-      // Initial chain (will adjust when filtersEnabled changes)
-      notesBus.connect(lowPass).connect(highPass).connect(bandPass).connect(compressor).connect(masterGain).connect(audioContext.destination);
+      // Wet and dry stay connected. Toggling filters only moves gains, so the
+      // click never disconnects the graph while a note is sounding.
+      notesBus.connect(lowPass);
+      lowPass.connect(highPass);
+      highPass.connect(bandPass);
+      bandPass.connect(wetGain);
+      wetGain.connect(compressor);
+      notesBus.connect(dryGain);
+      dryGain.connect(compressor);
+      compressor.connect(masterGain);
+      masterGain.connect(audioContext.destination);
 
       notesBusRef.current = notesBus;
       lowPassRef.current = lowPass;
       highPassRef.current = highPass;
       bandPassRef.current = bandPass;
+      wetGainRef.current = wetGain;
+      dryGainRef.current = dryGain;
       compressorRef.current = compressor;
       masterGainRef.current = masterGain;
+
+      // Carriers are created once and reused. Building oscillators, filters,
+      // and connections inside keydown is what blocked the main thread.
+      const pool = [];
+      for (let i = 0; i < MAX_VOICES; i++) {
+        const osc = audioContext.createOscillator();
+        osc.type = 'sine';
+        const clean = audioContext.createGain();
+        const pulseGain = audioContext.createGain();
+        const shaper = audioContext.createWaveShaper();
+        const env = audioContext.createGain();
+        clean.gain.value = 1;
+        pulseGain.gain.value = 0;
+        env.gain.value = 0;
+        osc.connect(clean);
+        clean.connect(env);
+        pulseGain.connect(env);
+        env.connect(notesBus);
+        pool.push({
+          osc,
+          clean,
+          pulseGain,
+          shaper,
+          env,
+          partials: [],
+          pulseWired: false,
+          pulseKey: null,
+          routedWave: 'sine',
+          started: false,
+          inUse: false,
+          releasing: false,
+          keyId: null,
+          startedAt: 0,
+          frequency: 440,
+          releaseTimer: 0,
+          amGain: null,
+          fmGain: null,
+          distortedGain: null,
+          lfoGain: null,
+        });
+      }
+      poolRef.current = pool;
 
       const handleKeyDown = (event) => {
         const target = event.target;
@@ -286,42 +400,16 @@ const Synth = ({ onClose }) => {
     bpQ
   };
 
-  // Slider moves only automate existing AudioParams. Rebuilding the graph
-  // (disconnect/reconnect) while a filtered note is playing blocks the main
-  // thread until the audio thread catches up, which freezes the cursor.
+  // One audio-param update per frame. Doing this on every slider event piles
+  // up calls that each wait on the audio thread.
   useEffect(() => {
-    if (!audioContext) return;
-    const now = audioContext.currentTime;
-    const glide = (param, value) => {
-      if (!param) return;
-      param.setTargetAtTime(value, now, 0.015);
-    };
-
-    if (masterGainRef.current) glide(masterGainRef.current.gain, volume);
-    if (lowPassRef.current) glide(lowPassRef.current.frequency, lpFrequency);
-    if (highPassRef.current) glide(highPassRef.current.frequency, hpFrequency);
-    if (bandPassRef.current) {
-      glide(bandPassRef.current.frequency, bpFrequency);
-      glide(bandPassRef.current.Q, bpQ);
-    }
-
-    activeVoicesRef.current.forEach((voice) => {
-      if (voice.amOsc) glide(voice.amOsc.frequency, amFrequency);
-      if (voice.amGain) glide(voice.amGain.gain, amMode === 'on' ? 0.5 : 0);
-      if (voice.fmOsc) glide(voice.fmOsc.frequency, fmFrequency);
-      if (voice.fmGain) glide(voice.fmGain.gain, fmMode === 'on' ? 100 : 0);
-      if (voice.distortedFmOsc) glide(voice.distortedFmOsc.frequency, fmFrequency);
-      if (voice.distortedFmGain) {
-        glide(voice.distortedFmGain.gain, fmMode === 'on' ? 100 * distortedFmIntensity : 0);
-      }
-      if (voice.lfoOsc) glide(voice.lfoOsc.frequency, lfoFrequency);
-      if (voice.lfoGain) glide(voice.lfoGain.gain, lfoMode === 'on' ? 0.5 : 0);
-      if (additiveMode === 'on') {
-        voice.partialOscillators.forEach((osc, i) => {
-          glide(osc.frequency, voice.baseFrequency + i * distPartials);
-        });
-      }
+    if (!audioContext) return undefined;
+    if (paramFrameRef.current) return undefined;
+    paramFrameRef.current = requestAnimationFrame(() => {
+      paramFrameRef.current = 0;
+      applyAudioParamsRef.current();
     });
+    return undefined;
   }, [
     amMode,
     amFrequency,
@@ -336,43 +424,25 @@ const Synth = ({ onClose }) => {
     bpFrequency,
     bpQ,
     additiveMode,
+    numPartials,
     distPartials,
+    waveform,
+    pulseWidth,
     audioContext,
   ]);
 
   useEffect(() => {
-    if (!audioContext) return;
-    activeVoicesRef.current.forEach((voice) => {
-      updateVoiceParams(voice, parametersRef.current);
-    });
-  }, [waveform, pulseWidth, additiveMode, numPartials, audioContext]);
+    return () => {
+      if (paramFrameRef.current) cancelAnimationFrame(paramFrameRef.current);
+    };
+  }, []);
 
-  // Connect or disconnect filters based on filtersEnabled
   useEffect(() => {
-    if (!audioContext || !notesBusRef.current || !compressorRef.current || !masterGainRef.current) return;
-
-    // Disconnect everything first
-    try { notesBusRef.current.disconnect(); } catch(e){}
-    try { lowPassRef.current.disconnect(); } catch(e){}
-    try { highPassRef.current.disconnect(); } catch(e){}
-    try { bandPassRef.current.disconnect(); } catch(e){}
-    try { compressorRef.current.disconnect(); } catch(e){}
-    try { masterGainRef.current.disconnect(); } catch(e){}
-
-    if (filtersEnabled) {
-      // notesBus -> lowPass -> highPass -> bandPass -> compressor -> masterGain -> destination
-      notesBusRef.current.connect(lowPassRef.current)
-        .connect(highPassRef.current)
-        .connect(bandPassRef.current)
-        .connect(compressorRef.current)
-        .connect(masterGainRef.current)
-        .connect(audioContext.destination);
-    } else {
-      // Bypass filters: notesBus -> compressor -> masterGain -> destination
-      notesBusRef.current.connect(compressorRef.current)
-        .connect(masterGainRef.current)
-        .connect(audioContext.destination);
-    }
+    const ctx = audioContextRef.current;
+    if (!ctx || !wetGainRef.current || !dryGainRef.current) return;
+    const now = ctx.currentTime;
+    wetGainRef.current.gain.setTargetAtTime(filtersEnabled ? 1 : 0, now, 0.015);
+    dryGainRef.current.gain.setTargetAtTime(filtersEnabled ? 0 : 1, now, 0.015);
   }, [filtersEnabled, audioContext]);
 
   const shiftedKeys = useMemo(() => {
@@ -397,7 +467,7 @@ const Synth = ({ onClose }) => {
   const handleArrowKeyForSlider = (sliderName, increment) => {
     switch (sliderName) {
       case 'numPartials':
-        setNumPartials((prev) => Math.max(1, prev + increment));
+        setNumPartials((prev) => Math.max(1, Math.min(MAX_PARTIALS, prev + increment)));
         break;
       case 'distPartials':
         setDistPartials((prev) => Math.max(0, prev + increment));
@@ -434,280 +504,346 @@ const Synth = ({ onClose }) => {
     }
   };
 
-  const createPulseOscillator = (audioCtx, frequency, pw) => {
-    const osc = audioCtx.createOscillator();
-    const pulseShaper = audioCtx.createWaveShaper();
-    const createPulseCurve = (width) => {
-      const curves = new Float32Array(256);
-      for (let i = 0; i < 256; i++) {
-        curves[i] = i < 256 * width ? -1 : 1;
+  const partialCount = (params) => (
+    params.additiveMode === 'on'
+      ? Math.min(MAX_PARTIALS, Math.max(1, params.numPartials | 0))
+      : 1
+  );
+
+  const voiceLimit = (params) => {
+    const count = partialCount(params);
+    if (count <= 1) return MAX_VOICES;
+    return Math.max(2, Math.min(MAX_VOICES, Math.floor(32 / count)));
+  };
+
+  const setDepth = (node, value, now) => {
+    if (!node) return;
+    node.gain.cancelScheduledValues(now);
+    node.gain.setValueAtTime(value, now);
+  };
+
+  const fadeDepth = (node, now) => {
+    if (!node) return;
+    node.gain.cancelScheduledValues(now);
+    const current = node.gain.value;
+    node.gain.setValueAtTime(Number.isFinite(current) ? current : 0, now);
+    node.gain.linearRampToValueAtTime(0, now + RELEASE);
+  };
+
+  const applyCarrier = (voice, params) => {
+    const pulse = params.waveform === 'pulse';
+    if (pulse) {
+      if (voice.osc.type !== 'sawtooth') voice.osc.type = 'sawtooth';
+      if (!voice.pulseWired) {
+        voice.shaper.curve = getPulseCurve(params.pulseWidth);
+        voice.pulseKey = params.pulseWidth;
+        voice.osc.connect(voice.shaper);
+        voice.shaper.connect(voice.pulseGain);
+        voice.pulseWired = true;
+      } else if (voice.pulseKey !== params.pulseWidth) {
+        voice.shaper.curve = getPulseCurve(params.pulseWidth);
+        voice.pulseKey = params.pulseWidth;
       }
-      return curves;
+      voice.clean.gain.value = 0;
+      voice.pulseGain.gain.value = 1;
+      voice.routedWave = 'pulse';
+      return;
+    }
+    if (voice.routedWave !== params.waveform) {
+      voice.osc.type = params.waveform;
+      voice.clean.gain.value = 1;
+      voice.pulseGain.gain.value = 0;
+      voice.routedWave = params.waveform;
+    }
+  };
+
+  const ensurePartials = (voice, count) => {
+    const ctx = audioContextRef.current;
+    if (!ctx) return;
+    const needed = Math.min(MAX_PARTIALS - 1, Math.max(0, count - 1));
+    while (voice.partials.length < needed) {
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      const shaper = ctx.createWaveShaper();
+      shaper.curve = identityCurve;
+      const gain = ctx.createGain();
+      gain.gain.value = 0;
+      osc.connect(shaper);
+      shaper.connect(gain);
+      gain.connect(voice.env);
+      osc.start();
+      voice.partials.push({ osc, shaper, gain, wave: null, pulseKey: null });
+    }
+  };
+
+  const dropPartials = (voice) => {
+    voice.partials.forEach((partial) => {
+      try { partial.osc.stop(); } catch (e) {}
+      try { partial.gain.disconnect(); } catch (e) {}
+    });
+    voice.partials = [];
+  };
+
+  const syncPartials = (voice, params, frequency, now, glide) => {
+    const count = partialCount(params);
+    if (count > 1) ensurePartials(voice, count);
+    voice.partials.forEach((partial, index) => {
+      const enabled = index < count - 1;
+      if (!enabled) {
+        partial.gain.gain.setValueAtTime(0, now);
+        return;
+      }
+      const freq = frequency + (index + 1) * params.distPartials;
+      if (glide) partial.osc.frequency.setTargetAtTime(freq, now, 0.02);
+      else partial.osc.frequency.setValueAtTime(freq, now);
+      const pulse = params.waveform === 'pulse';
+      const type = pulse ? 'sawtooth' : params.waveform;
+      if (partial.osc.type !== type) partial.osc.type = type;
+      if (partial.wave !== params.waveform || (pulse && partial.pulseKey !== params.pulseWidth)) {
+        partial.shaper.curve = pulse ? getPulseCurve(params.pulseWidth) : identityCurve;
+        partial.wave = params.waveform;
+        partial.pulseKey = pulse ? params.pulseWidth : null;
+      }
+      partial.gain.gain.setValueAtTime(1, now);
+    });
+  };
+
+  const ensureModulators = (params) => {
+    const ctx = audioContextRef.current;
+    if (!ctx || !poolRef.current.length) return;
+    const mods = modulatorsRef.current;
+    const ensureOsc = (key, frequency) => {
+      if (mods[key]) return mods[key];
+      const osc = ctx.createOscillator();
+      osc.frequency.value = frequency;
+      osc.start();
+      mods[key] = osc;
+      return osc;
     };
-    pulseShaper.curve = createPulseCurve(pw);
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(frequency, audioCtx.currentTime);
-    osc.connect(pulseShaper);
-    return { osc, pulseShaper };
-  };
 
-  const updatePulseWave = (osc, pulseWidth) => {
-    if (!osc.pulseShaper) return;
-    const curves = new Float32Array(256);
-    for (let i = 0; i < 256; i++) {
-      curves[i] = i < 256 * pulseWidth ? -1 : 1;
-    }
-    osc.pulseShaper.curve = curves;
-  };
-
-  const triggerNote = (id, frequency, currentParams) => {
-    if (!audioContext || audioContext.state === 'suspended') return;
-
-    // Enforce polyphony limit
-    if (activeVoicesRef.current.length >= MAX_VOICES) {
-      const oldestVoice = activeVoicesRef.current.shift();
-      if (oldestVoice) {
-        stopVoice(oldestVoice);
-      }
+    if (params.amMode === 'on') {
+      const osc = ensureOsc('am', params.amFrequency);
+      poolRef.current.forEach((voice) => {
+        if (voice.amGain) return;
+        const gain = ctx.createGain();
+        gain.gain.value = 0;
+        osc.connect(gain);
+        gain.connect(voice.env.gain);
+        voice.amGain = gain;
+      });
     }
 
-    const voiceId = voiceIdCounterRef.current++;
-    const voice = createVoice(voiceId, frequency, currentParams);
-    voice.keyId = id; 
-    activeVoicesRef.current.push(voice);
-    startVoice(voice);
+    if (params.fmMode === 'on') {
+      const fm = ensureOsc('fm', params.fmFrequency);
+      const distorted = ensureOsc('distorted', params.fmFrequency);
+      poolRef.current.forEach((voice) => {
+        if (!voice.fmGain) {
+          const gain = ctx.createGain();
+          gain.gain.value = 0;
+          fm.connect(gain);
+          gain.connect(voice.osc.frequency);
+          voice.fmGain = gain;
+        }
+        if (!voice.distortedGain) {
+          const gain = ctx.createGain();
+          gain.gain.value = 0;
+          distorted.connect(gain);
+          gain.connect(voice.osc.frequency);
+          gain.connect(ctx.destination);
+          voice.distortedGain = gain;
+        }
+      });
+    }
+
+    if (params.lfoMode === 'on') {
+      const osc = ensureOsc('lfo', params.lfoFrequency);
+      poolRef.current.forEach((voice) => {
+        if (voice.lfoGain) return;
+        const gain = ctx.createGain();
+        gain.gain.value = 0;
+        osc.connect(gain);
+        gain.connect(voice.env.gain);
+        voice.lfoGain = gain;
+      });
+    }
+  };
+
+  const acquireVoice = (params) => {
+    const candidates = poolRef.current.slice(0, voiceLimit(params));
+    if (!candidates.length) return null;
+    const free = candidates.find((voice) => !voice.inUse);
+    if (free) return free;
+    const releasing = candidates.filter((voice) => voice.releasing);
+    const stealFrom = releasing.length ? releasing : candidates;
+    return stealFrom.reduce((oldest, voice) => (
+      voice.startedAt < oldest.startedAt ? voice : oldest
+    ));
+  };
+
+  const releaseVoice = (voice) => {
+    const ctx = audioContextRef.current;
+    if (!ctx || !voice.inUse || voice.releasing) return;
+    const now = ctx.currentTime;
+    voice.releasing = true;
+    const env = voice.env.gain;
+    env.cancelScheduledValues(now);
+    const current = env.value;
+    env.setValueAtTime(current > 0 ? current : 0, now);
+    env.linearRampToValueAtTime(0, now + RELEASE);
+    fadeDepth(voice.amGain, now);
+    fadeDepth(voice.fmGain, now);
+    fadeDepth(voice.distortedGain, now);
+    fadeDepth(voice.lfoGain, now);
+    if (voice.releaseTimer) clearTimeout(voice.releaseTimer);
+    voice.releaseTimer = window.setTimeout(() => {
+      voice.releaseTimer = 0;
+      voice.releasing = false;
+      voice.inUse = false;
+      voice.keyId = null;
+    }, RELEASE * 1000 + 30);
+  };
+
+  const triggerNote = (id, frequency) => {
+    const ctx = audioContextRef.current;
+    if (!ctx || !notesBusRef.current || !poolRef.current.length) return;
+    if (ctx.state === 'suspended') ctx.resume();
+
+    const params = parametersRef.current;
+    const voice = acquireVoice(params);
+    if (!voice) return;
+    if (voice.releaseTimer) {
+      clearTimeout(voice.releaseTimer);
+      voice.releaseTimer = 0;
+    }
+
+    const now = ctx.currentTime;
+    voice.inUse = true;
+    voice.releasing = false;
+    voice.keyId = id;
+    voice.startedAt = now;
+    voice.frequency = frequency;
+
+    if (!voice.started) {
+      try { voice.osc.start(); } catch (e) {}
+      voice.started = true;
+    }
+
+    ensureModulators(params);
+    applyCarrier(voice, params);
+    voice.osc.frequency.cancelScheduledValues(now);
+    voice.osc.frequency.setValueAtTime(frequency, now);
+
+    const env = voice.env.gain;
+    env.cancelScheduledValues(now);
+    env.setValueAtTime(0, now);
+    syncPartials(voice, params, frequency, now, false);
+
+    setDepth(voice.amGain, params.amMode === 'on' ? 0.5 : 0, now);
+    setDepth(voice.fmGain, params.fmMode === 'on' ? 100 : 0, now);
+    setDepth(voice.distortedGain, params.fmMode === 'on' ? 100 * params.distortedFmIntensity : 0, now);
+    setDepth(voice.lfoGain, params.lfoMode === 'on' ? 0.5 : 0, now);
+
+    env.linearRampToValueAtTime(Math.max(0, params.volume), now + ATTACK);
   };
 
   const releaseNote = (id) => {
-    // Find the voice with given keyId
-    const index = activeVoicesRef.current.findIndex((v) => v.keyId === id);
-    if (index !== -1) {
-      const voice = activeVoicesRef.current.splice(index, 1)[0];
-      stopVoice(voice);
-    }
+    const voice = poolRef.current.find((entry) => entry.keyId === id && entry.inUse && !entry.releasing);
+    if (voice) releaseVoice(voice);
   };
 
-  const createVoice = (voiceId, frequency, params) => {
-    const {
-      waveform,
-      pulseWidth,
-      additiveMode,
-      numPartials,
-      distPartials,
-      amMode,
-      amFrequency,
-      fmMode,
-      fmFrequency,
-      lfoMode,
-      lfoFrequency,
-      distortedFmIntensity
-    } = params;
-
-    const voice = {
-      id: voiceId,
-      baseFrequency: frequency,
-      partialOscillators: [],
-      amOsc: null,
-      fmOsc: null,
-      distortedFmOsc: null,
-      lfoOsc: null,
-      gainNode: audioContext.createGain(),
-      amGain: audioContext.createGain(),
-      fmGain: audioContext.createGain(),
-      distortedFmGain: audioContext.createGain(),
-      lfoGain: audioContext.createGain(),
-      partialGains: []
+  const applyAudioParams = () => {
+    const ctx = audioContextRef.current;
+    if (!ctx || !masterGainRef.current) return;
+    const params = parametersRef.current;
+    const prev = appliedParamsRef.current;
+    const now = ctx.currentTime;
+    const glide = (param, value) => {
+      if (!param) return;
+      param.setTargetAtTime(value, now, 0.02);
     };
 
-    voice.gainNode.gain.setValueAtTime(0, audioContext.currentTime);
-
-    const effectiveNumPartials = (additiveMode === 'on') ? Math.min(numPartials, 50) : 1;
-    for (let i = 0; i < effectiveNumPartials; i++) {
-      let osc;
-      const oscFreq = frequency + i * (additiveMode === 'on' ? distPartials : 0);
-      if (waveform === 'pulse') {
-        const { osc: pulseOsc, pulseShaper } = createPulseOscillator(audioContext, oscFreq, pulseWidth);
-        osc = pulseOsc;
-        osc.pulseShaper = pulseShaper;
-      } else {
-        osc = audioContext.createOscillator();
-        osc.type = waveform;
-        osc.frequency.setValueAtTime(oscFreq, audioContext.currentTime);
-      }
-      const pGain = audioContext.createGain();
-      pGain.gain.setValueAtTime(1, audioContext.currentTime);
-      if (waveform === 'pulse') {
-        osc.pulseShaper.connect(pGain).connect(voice.gainNode);
-      } else {
-        osc.connect(pGain).connect(voice.gainNode);
-      }
-      voice.partialOscillators.push(osc);
-      voice.partialGains.push(pGain);
+    if (prev.volume !== params.volume) glide(masterGainRef.current.gain, params.volume);
+    if (prev.lpFrequency !== params.lpFrequency && lowPassRef.current) {
+      glide(lowPassRef.current.frequency, params.lpFrequency);
+    }
+    if (prev.hpFrequency !== params.hpFrequency && highPassRef.current) {
+      glide(highPassRef.current.frequency, params.hpFrequency);
+    }
+    if (bandPassRef.current && (prev.bpFrequency !== params.bpFrequency || prev.bpQ !== params.bpQ)) {
+      if (prev.bpFrequency !== params.bpFrequency) glide(bandPassRef.current.frequency, params.bpFrequency);
+      if (prev.bpQ !== params.bpQ) glide(bandPassRef.current.Q, params.bpQ);
     }
 
-    // AM
-    voice.amOsc = audioContext.createOscillator();
-    voice.amOsc.frequency.value = amFrequency;
-    voice.amGain.gain.value = (amMode === 'on') ? 0.5 : 0;
-    voice.amOsc.connect(voice.amGain).connect(voice.gainNode.gain);
+    const modsChanged = prev.amMode !== params.amMode
+      || prev.amFrequency !== params.amFrequency
+      || prev.fmMode !== params.fmMode
+      || prev.fmFrequency !== params.fmFrequency
+      || prev.lfoMode !== params.lfoMode
+      || prev.lfoFrequency !== params.lfoFrequency
+      || prev.distortedFmIntensity !== params.distortedFmIntensity;
 
-    // FM
-    voice.fmOsc = audioContext.createOscillator();
-    voice.fmOsc.frequency.value = fmFrequency;
-    voice.fmGain.gain.value = (fmMode === 'on') ? 100 : 0;
+    const toneChanged = prev.waveform !== params.waveform
+      || prev.pulseWidth !== params.pulseWidth
+      || prev.additiveMode !== params.additiveMode
+      || prev.numPartials !== params.numPartials
+      || prev.distPartials !== params.distPartials;
 
-    // Distorted FM
-    voice.distortedFmOsc = audioContext.createOscillator();
-    voice.distortedFmOsc.frequency.value = fmFrequency;
-    voice.distortedFmGain.gain.value = (fmMode === 'on') ? (100 * distortedFmIntensity) : 0;
+    if (prev.additiveMode === 'on' && params.additiveMode !== 'on') {
+      poolRef.current.forEach(dropPartials);
+    }
 
-    // Connect FM to frequencies
-    voice.fmOsc.connect(voice.fmGain).connect(voice.partialOscillators[0].frequency);
-    voice.distortedFmOsc.connect(voice.distortedFmGain).connect(voice.partialOscillators[0].frequency);     
-
-    // Distorted FM connected directly to destination (creates the bass effect)
-    voice.distortedFmOsc.connect(voice.distortedFmGain).connect(audioContext.destination);
-
-    // LFO
-    voice.lfoOsc = audioContext.createOscillator();
-    voice.lfoOsc.frequency.value = lfoFrequency;
-    voice.lfoGain.gain.value = (lfoMode === 'on') ? 0.5 : 0;
-    voice.lfoOsc.connect(voice.lfoGain).connect(voice.gainNode.gain);
-
-    return voice;
-  };
-
-  const startVoice = (voice) => {
-    voice.partialOscillators.forEach((osc) => osc.start());
-    voice.amOsc.start();
-    voice.fmOsc.start();
-    voice.distortedFmOsc.start();
-    voice.lfoOsc.start();
-
-    voice.gainNode.connect(notesBusRef.current);
-    const now = audioContext.currentTime;
-    voice.gainNode.gain.cancelScheduledValues(now);
-    voice.gainNode.gain.setValueAtTime(0, now);
-    voice.gainNode.gain.linearRampToValueAtTime(1 * volume, now + 0.05);
-  };
-
-  const stopVoice = (voice) => {
-    const now = audioContext.currentTime;
-    voice.gainNode.gain.cancelScheduledValues(now);
-    voice.gainNode.gain.setValueAtTime(voice.gainNode.gain.value, now);
-    voice.gainNode.gain.exponentialRampToValueAtTime(0.0001, now + 0.1);
-
-    const stopOsc = (osc) => {
-      if (!osc) return;
-      try { osc.stop(now + 0.1); } catch(e){}
-    };
-
-    stopOsc(voice.amOsc);
-    stopOsc(voice.fmOsc);
-    stopOsc(voice.distortedFmOsc);
-    stopOsc(voice.lfoOsc);
-    voice.partialOscillators.forEach(stopOsc);
-
-    setTimeout(() => {
-      try { voice.gainNode.disconnect(); } catch(e){}
-      voice.partialGains.forEach((g) => {
-        try { g.disconnect(); } catch(e){}
+    if (toneChanged && params.additiveMode === 'on') {
+      const limit = voiceLimit(params);
+      poolRef.current.forEach((voice, index) => {
+        if (index >= limit && voice.inUse && !voice.releasing) releaseVoice(voice);
       });
-      try { voice.amGain.disconnect(); } catch(e){}
-      try { voice.fmGain.disconnect(); } catch(e){}
-      try { voice.distortedFmGain.disconnect(); } catch(e){}
-      try { voice.lfoGain.disconnect(); } catch(e){}
-    }, 200);
-  };
+    }
 
-  const updateVoiceParams = (voice, params) => {
-    const {
-      waveform,
-      pulseWidth,
-      additiveMode,
-      numPartials,
-      distPartials,
-      amMode,
-      amFrequency,
-      fmMode,
-      fmFrequency,
-      lfoMode,
-      lfoFrequency,
-      distortedFmIntensity,
-    } = params;
+    if (modsChanged) {
+      ensureModulators(params);
+      const mods = modulatorsRef.current;
+      if (mods.am && prev.amFrequency !== params.amFrequency) glide(mods.am.frequency, params.amFrequency);
+      if (mods.fm && prev.fmFrequency !== params.fmFrequency) glide(mods.fm.frequency, params.fmFrequency);
+      if (mods.distorted && prev.fmFrequency !== params.fmFrequency) glide(mods.distorted.frequency, params.fmFrequency);
+      if (mods.lfo && prev.lfoFrequency !== params.lfoFrequency) glide(mods.lfo.frequency, params.lfoFrequency);
+    }
 
-    const effectiveNumPartials = (additiveMode === 'on') ? Math.min(numPartials, 50) : 1;
-    const now = audioContext.currentTime;
-
-    // Update partials
-    voice.partialOscillators.forEach((osc, i) => {
-      if (i < effectiveNumPartials) {
-        const targetFreq = voice.baseFrequency + i * (additiveMode === 'on' ? distPartials : 0);
-        osc.frequency.cancelScheduledValues(now);
-        osc.frequency.linearRampToValueAtTime(targetFreq, now + 0.05);
-        if (waveform === 'pulse') {
-          updatePulseWave(osc, pulseWidth);
-        } else {
-          osc.type = waveform;
+    if (modsChanged || toneChanged) {
+      poolRef.current.forEach((voice) => {
+        if (!voice.inUse || voice.releasing) return;
+        if (toneChanged) {
+          applyCarrier(voice, params);
+          syncPartials(voice, params, voice.frequency, now, true);
         }
-        voice.partialGains[i].gain.setValueAtTime(1, now);
-      } else {
-        voice.partialGains[i].gain.setValueAtTime(0, now);
-      }
-    });
-
-    // AM
-    if (voice.amOsc && voice.amGain) {
-      voice.amOsc.frequency.setValueAtTime(amFrequency, now);
-      const amTarget = amMode === 'on' ? 0.5 : 0;
-      voice.amGain.gain.cancelScheduledValues(now);
-      voice.amGain.gain.linearRampToValueAtTime(amTarget, now + 0.05);
+        if (modsChanged) {
+          setDepth(voice.amGain, params.amMode === 'on' ? 0.5 : 0, now);
+          setDepth(voice.fmGain, params.fmMode === 'on' ? 100 : 0, now);
+          setDepth(voice.distortedGain, params.fmMode === 'on' ? 100 * params.distortedFmIntensity : 0, now);
+          setDepth(voice.lfoGain, params.lfoMode === 'on' ? 0.5 : 0, now);
+        }
+      });
     }
 
-    // FM
-    if (voice.fmOsc && voice.fmGain) {
-      voice.fmOsc.frequency.setValueAtTime(fmFrequency, now);
-      const fmTarget = fmMode === 'on' ? 100 : 0;
-      voice.fmGain.gain.cancelScheduledValues(now);
-      voice.fmGain.gain.linearRampToValueAtTime(fmTarget, now + 0.05);
-    }
-
-    // Distorted FM stays wired the way createVoice connected it.
-    if (voice.distortedFmOsc && voice.distortedFmGain) {
-      voice.distortedFmOsc.frequency.setValueAtTime(fmFrequency, now);
-      const distortedFmTarget = fmMode === 'on' ? (100 * distortedFmIntensity) : 0;
-      voice.distortedFmGain.gain.cancelScheduledValues(now);
-      voice.distortedFmGain.gain.linearRampToValueAtTime(distortedFmTarget, now + 0.05);
-    }
-
-    // LFO
-    if (voice.lfoOsc && voice.lfoGain) {
-      voice.lfoOsc.frequency.setValueAtTime(lfoFrequency, now);
-      const lfoTarget = lfoMode === 'on' ? 0.5 : 0;
-      voice.lfoGain.gain.cancelScheduledValues(now);
-      voice.lfoGain.gain.linearRampToValueAtTime(lfoTarget, now + 0.05);
-    }
+    appliedParamsRef.current = { ...params };
   };
 
-  const handleVirtualKeyDown = async (key) => {
-    if (audioContext.state === 'suspended') {
-      await audioContext.resume();
-    }
-    const currentParams = parametersRef.current;
+  applyAudioParamsRef.current = applyAudioParams;
+
+  const handleVirtualKeyDown = useCallback((key) => {
+    const ctx = audioContextRef.current;
+    if (ctx && ctx.state === 'suspended') ctx.resume();
     const virtualKey = `virtual-${key.note}`;
-    if (!keysDownRef.current.has(virtualKey)) {
-      keysDownRef.current.add(virtualKey);
-      triggerNote(virtualKey, key.frequency, currentParams);
-    }
-  };
+    if (keysDownRef.current.has(virtualKey)) return;
+    keysDownRef.current.add(virtualKey);
+    triggerNoteRef.current(virtualKey, key.frequency);
+  }, []);
 
-  const handleVirtualKeyUp = (key) => {
+  const handleVirtualKeyUp = useCallback((key) => {
     const virtualKey = `virtual-${key.note}`;
-    if (keysDownRef.current.has(virtualKey)) {
-      keysDownRef.current.delete(virtualKey);
-      releaseNote(virtualKey);
-    }
-  };
+    if (!keysDownRef.current.has(virtualKey)) return;
+    keysDownRef.current.delete(virtualKey);
+    releaseNoteRef.current(virtualKey);
+  }, []);
 
   const handleOctaveDown = () => {
     setOctaveShift((prev) => Math.max(prev - 1, -1));
@@ -730,7 +866,7 @@ const Synth = ({ onClose }) => {
   const handleChangeSliderValue = (sliderName, newValue) => {
     switch (sliderName) {
       case 'numPartials':
-        setNumPartials(newValue);
+        setNumPartials(Math.max(1, Math.min(MAX_PARTIALS, newValue)));
         break;
       case 'distPartials':
         setDistPartials(newValue);
@@ -767,38 +903,32 @@ const Synth = ({ onClose }) => {
     }
   };
 
-  // Cleanup effect when the synth window is closed/unmounted
   useEffect(() => {
     return () => {
-      // Stop all active voices
-      activeVoicesRef.current.forEach((voice) => {
-        stopVoice(voice);
+      poolRef.current.forEach((voice) => {
+        if (voice.releaseTimer) clearTimeout(voice.releaseTimer);
+        try { voice.osc.stop(); } catch (e) {}
+        voice.partials.forEach((partial) => {
+          try { partial.osc.stop(); } catch (e) {}
+        });
+        try { voice.distortedGain && voice.distortedGain.disconnect(); } catch (e) {}
       });
-      activeVoicesRef.current = [];
-
-      // Disconnect all nodes to avoid stacking multiple connections
-      if (notesBusRef.current) {
-        try { notesBusRef.current.disconnect(); } catch(e){}
+      poolRef.current = [];
+      const mods = modulatorsRef.current;
+      ['am', 'fm', 'distorted', 'lfo'].forEach((key) => {
+        if (!mods[key]) return;
+        try { mods[key].stop(); } catch (e) {}
+        try { mods[key].disconnect(); } catch (e) {}
+      });
+      modulatorsRef.current = {};
+      if (noiseRef.current) {
+        try { noiseRef.current.source.stop(); } catch (e) {}
+        try { noiseRef.current.gain.disconnect(); } catch (e) {}
       }
-      if (lowPassRef.current) {
-        try { lowPassRef.current.disconnect(); } catch(e){}
-      }
-      if (highPassRef.current) {
-        try { highPassRef.current.disconnect(); } catch(e){}
-      }
-      if (bandPassRef.current) {
-        try { bandPassRef.current.disconnect(); } catch(e){}
-      }
-      if (compressorRef.current) {
-        try { compressorRef.current.disconnect(); } catch(e){}
-      }
-      if (masterGainRef.current) {
-        try { masterGainRef.current.disconnect(); } catch(e){}
-      }
-      if (denormalRef.current) {
-        try { denormalRef.current.stop(); } catch(e){}
-        try { denormalRef.current.disconnect(); } catch(e){}
-      }
+      [notesBusRef, lowPassRef, highPassRef, bandPassRef, wetGainRef, dryGainRef, compressorRef, masterGainRef].forEach((nodeRef) => {
+        if (!nodeRef.current) return;
+        try { nodeRef.current.disconnect(); } catch (e) {}
+      });
     };
   }, []);
 
@@ -820,6 +950,7 @@ const Synth = ({ onClose }) => {
         maxWidth: '95%',
         maxHeight: '95%',
         overflow: 'auto',
+        ...arrangedBox(frame),
       }}
       icon={<Mmsys120 variant="32x32_4" />}
       title="MySynthesizer.exe"
@@ -830,7 +961,7 @@ const Synth = ({ onClose }) => {
             keys={shiftedKeys}
             handleVirtualKeyDown={handleVirtualKeyDown}
             handleVirtualKeyUp={handleVirtualKeyUp}
-            activeOscillators={{}} 
+            activeOscillators={EMPTY_ACTIVE_OSCILLATORS} 
             isTwoRows={isTwoRows}
           />
         )}

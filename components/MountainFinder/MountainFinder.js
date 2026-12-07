@@ -340,12 +340,15 @@ function MapInvalidator() {
     const fix = () => map.invalidateSize();
     fix();
     const t1 = setTimeout(fix, 100);
-    const t2 = setTimeout(fix, 400);
+    const t2 = setTimeout(fix, 450);
     window.addEventListener('resize', fix);
+    const observer = new ResizeObserver(fix);
+    observer.observe(map.getContainer());
     return () => {
       clearTimeout(t1);
       clearTimeout(t2);
       window.removeEventListener('resize', fix);
+      observer.disconnect();
     };
   }, [map]);
   return null;
@@ -438,8 +441,20 @@ function MapInteractions({
   return null;
 }
 
+const BASEMAPS = {
+  satellite: {
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    attribution: 'Imagery &copy; Esri, Maxar, Earthstar Geographics',
+  },
+  terrain: {
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}',
+    attribution: 'Map &copy; Esri',
+  },
+};
+
 const MountainFinder = () => {
   const [map, setMap] = useState(null);
+  const [basemap, setBasemap] = useState('satellite');
   const [center, setCenter] = useState(null);
   const [radiusMiles, setRadiusMiles] = useState(25);
   const [radiusText, setRadiusText] = useState('25');
@@ -699,6 +714,11 @@ const MountainFinder = () => {
         <Button onClick={exploreRandom} disabled={loading}>
           Explore
         </Button>
+        <Button
+          onClick={() => setBasemap((current) => (current === 'satellite' ? 'terrain' : 'satellite'))}
+        >
+          {basemap === 'satellite' ? 'Terrain' : 'Satellite'}
+        </Button>
         <Button onClick={clearSearch} disabled={!center && !loading && ranked.length === 0}>
           {loading ? 'Cancel' : 'Clear'}
         </Button>
@@ -735,9 +755,17 @@ const MountainFinder = () => {
             radiusDragRef={radiusDragRef}
           />
           <TileLayer
-            attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OSM</a>'
-            url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+            key={basemap}
+            attribution={BASEMAPS[basemap].attribution}
+            url={BASEMAPS[basemap].url}
           />
+          {basemap === 'satellite' && (
+            <TileLayer
+              attribution=""
+              url="https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}"
+              pane="overlayPane"
+            />
+          )}
           {center && (
             <Circle
               center={center}

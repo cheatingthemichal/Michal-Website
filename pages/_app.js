@@ -9,7 +9,7 @@ const AppChrome = createGlobalStyle`
   }
 
   [data-app] {
-    transition: left 0.35s ease, top 0.35s ease;
+    transition: left 0.35s ease, top 0.35s ease, width 0.35s ease, height 0.35s ease;
   }
 
   @media (max-width: 700px) {
@@ -20,6 +20,13 @@ const AppChrome = createGlobalStyle`
       height: 100%;
       overflow: hidden;
       overscroll-behavior: none;
+      -webkit-text-size-adjust: 100%;
+      text-size-adjust: 100%;
+    }
+
+    /* 16px stops the phone from zooming the page when this field is focused. */
+    [data-app="readme"] textarea {
+      font-size: 16px;
     }
 
     div:has(> button [class*="TaskBar__Truncate"]) {

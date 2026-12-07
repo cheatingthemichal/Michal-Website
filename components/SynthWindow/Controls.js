@@ -151,7 +151,7 @@ const Controls = ({
               <Range
                 id="numPartials"
                 min={1}
-                max={100}
+                max={16}
                 value={numPartials}
                 onFocus={() => onSliderFocus && onSliderFocus('numPartials')}
                 onBlur={() => onSliderBlur && onSliderBlur()}

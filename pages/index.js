@@ -25,8 +25,11 @@ const IconContainer = styled.button`
   cursor: pointer;
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
   gap: 4px;
   margin: 20px;
+  width: max-content;
+  max-width: calc(100vw - 40px);
 
   * {
     cursor: pointer;
@@ -183,6 +186,7 @@ const Home = () => {
     <Container>
       <Head>
         <title>Michal Hajlasz - Personal Website</title>
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
         <meta name="description" content="My name is Michal Hajlasz and this is my website." />
         <meta name="keywords" content="Michał Hajłasz, Michal Hajlasz, software developer, portfolio, projects, React, Next.js" />
         <meta name="author" content="Michal Hajlasz" />

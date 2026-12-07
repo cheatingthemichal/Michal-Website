@@ -267,4 +267,4 @@ const VirtualKeyboard = ({
   );
 };
 
-export default VirtualKeyboard;
+export default React.memo(VirtualKeyboard);

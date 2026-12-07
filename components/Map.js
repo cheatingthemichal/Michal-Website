@@ -3,7 +3,7 @@ import React from 'react';
 import { Modal } from '@react95/core';
 import { Inetcpl1313 } from '@react95/icons';
 import dynamic from 'next/dynamic';
-import useWindowNudge from '../hooks/useWindowNudge';
+import useWindowNudge, { arrangedBox } from '../hooks/useWindowNudge';
 
 // Load MountainFinder client-side only (it uses Leaflet)
 const MountainFinder = dynamic(
@@ -12,7 +12,7 @@ const MountainFinder = dynamic(
 );
 
 const Map = ({ onClose, position }) => {
-  const [windowRef, nudge] = useWindowNudge();
+  const [windowRef, nudge, frame] = useWindowNudge();
 
   return (
     <Modal
@@ -28,6 +28,9 @@ const Map = ({ onClose, position }) => {
         maxWidth: '95%',
         maxHeight: '95%',
         overflow: 'hidden',
+        display: 'flex',
+        flexDirection: 'column',
+        ...arrangedBox(frame),
       }}
       icon={<Inetcpl1313 variant="48x48_4" />}
       title="MyMountainFinder.exe"
@@ -36,7 +39,10 @@ const Map = ({ onClose, position }) => {
         style={{
           position: 'relative',
           width: '100%',
-          height: '520px',
+          flex: frame ? '1 1 auto' : undefined,
+          height: frame ? '100%' : '520px',
+          minHeight: 0,
+          display: frame ? 'flex' : 'block',
           overflow: 'hidden',
           background: '#c0c0c0',
         }}

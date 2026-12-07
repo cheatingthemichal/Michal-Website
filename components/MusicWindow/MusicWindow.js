@@ -5,7 +5,7 @@ import { Modal, ModalContext } from '@react95/core';
 import { Computer, Folder, Mplayer15 } from '@react95/icons';
 import ControlElements from './ControlElements';
 import useMusicVisualizer from './useMusicVisualizer';
-import useWindowNudge from '../../hooks/useWindowNudge';
+import useWindowNudge, { arrangedBox } from '../../hooks/useWindowNudge';
 
 // Above the visualizer canvas (z-index 2) and the other windows.
 const SONG_FRONT_Z = 3;
@@ -25,8 +25,8 @@ const MusicWindow = ({
   const [isPlaying, setIsPlaying] = useState(false);
   const songModalRef = useRef(null);
   const { windows, setActiveWindow } = useContext(ModalContext);
-  const [windowRef, nudge] = useWindowNudge();
-  const [songRef, songNudge] = useWindowNudge(showSongModal);
+  const [windowRef, nudge, frame] = useWindowNudge();
+  const [songRef, songNudge, songFrame] = useWindowNudge(showSongModal);
   const {
     handleFileChange,
     handleSongSelect,
@@ -135,6 +135,7 @@ const MusicWindow = ({
           // Keep this window above later siblings while Choose a Song is the top window.
           // React95 otherwise clears its z-index as soon as the song window becomes active.
           zIndex: showSongModal && songInFront ? 1 : undefined,
+          ...arrangedBox(frame),
         }}
         icon={<Computer variant="16x16_4" />}
         title="MyMusicVisualizer.exe"
@@ -178,6 +179,7 @@ const MusicWindow = ({
             maxHeight: '80%',
             overflow: 'auto',
             zIndex: songInFront ? SONG_FRONT_Z : 0,
+            ...arrangedBox(songFrame),
           }}
           icon={<Folder variant="16x16_4" />}
           title="Choose a Song"

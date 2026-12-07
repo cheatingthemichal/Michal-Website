@@ -178,23 +178,36 @@ const placeMobileReadme = (item, bounds, edges) => {
   };
 };
 
-const cascadeTops = (items, top, bottom) => {
-  const maxTitle = bottom - PEEK;
+// How far the synth climbs over the music window, and how much of the
+// synth (title plus the top of the keys) stays visible above the map.
+const SYNTH_OVER_MUSIC = 44;
+const SYNTH_REVEAL = 148;
+
+// Pack from the top. The synth covers a little of the music window, and
+// the map starts lower so the keyboard is not hidden behind the map title.
+const stackTops = (items, top, bottom) => {
   if (!items.length) return [];
-  if (items.length === 1) return [Math.round(Math.min(top, maxTitle))];
-
-  let y = top;
-  const stacked = [];
-  let fits = true;
-  items.forEach((item) => {
-    if (y > maxTitle + 1) fits = false;
-    stacked.push(Math.min(y, maxTitle));
-    y += item.height + GAP;
+  const maxTitle = bottom - PEEK;
+  const ys = [];
+  items.forEach((item, index) => {
+    let here = top;
+    if (index > 0) {
+      const prev = items[index - 1];
+      const prevY = ys[index - 1];
+      if (prev.id === 'music' && item.id === 'synth') {
+        here = prevY + prev.height - SYNTH_OVER_MUSIC;
+      } else if (prev.id === 'synth') {
+        here = prevY + SYNTH_REVEAL;
+      } else {
+        const packed = prevY + prev.height + GAP;
+        here = packed <= maxTitle ? packed : prevY + PEEK;
+      }
+      here = Math.max(here, prevY + PEEK);
+    }
+    if (here > maxTitle) here = maxTitle;
+    ys.push(Math.round(here));
   });
-  if (fits) return stacked.map((value) => Math.round(value));
-
-  const step = (maxTitle - top) / (items.length - 1);
-  return items.map((_, index) => Math.round(top + index * step));
+  return ys;
 };
 
 const placeMobile = (items, bounds, obstacle) => {
@@ -212,8 +225,10 @@ const placeMobile = (items, bounds, obstacle) => {
   const rest = items
     .map((item, index) => ({ ...item, index }))
     .filter((item) => item.index !== readmeIndex);
+  const rank = { music: 0, synth: 1, map: 2 };
+  rest.sort((a, b) => (rank[a.id] ?? 9) - (rank[b.id] ?? 9));
   const top = Math.min(below, bounds.bottom - PEEK);
-  cascadeTops(rest, top, bounds.bottom).forEach((y, index) => {
+  stackTops(rest, top, bounds.bottom).forEach((y, index) => {
     const item = rest[index];
     const x = y + 1 >= edges.bottom ? bounds.left : edges.right;
     placed[item.index] = {

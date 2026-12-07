@@ -72,19 +72,53 @@ const markMoving = (modal) => {
   window.setTimeout(clear, 600);
 };
 
+const offscreenAmount = (rect, bounds) => ({
+  top: Math.max(0, bounds.top - rect.top),
+  left: Math.max(0, bounds.left - rect.left),
+  right: Math.max(0, rect.right - bounds.right),
+  bottom: Math.max(0, rect.bottom - bounds.bottom),
+});
+
+// A sliver past the edge still just slides back. A large hidden part,
+// on any side, recenters the window.
+const needsRecenter = (rect, bounds) => {
+  const hidden = offscreenAmount(rect, bounds);
+  const area = rect.width * rect.height;
+  if (area <= 0) return false;
+  const visibleW = Math.max(0, rect.width - hidden.left - hidden.right);
+  const visibleH = Math.max(0, rect.height - hidden.top - hidden.bottom);
+  const hiddenRatio = 1 - (visibleW * visibleH) / area;
+  const deep = hidden.top > 80 || hidden.left > 80 || hidden.right > 80 || hidden.bottom > 80;
+  return deep || hiddenRatio > 0.25;
+};
+
+const recenterShift = (rect, bounds) => {
+  const availW = bounds.right - bounds.left;
+  const availH = bounds.bottom - bounds.top;
+  const targetX = bounds.left + (availW - rect.width) / 2;
+  const targetY = bounds.top + (availH - rect.height) / 2;
+  return {
+    dx: Math.round(targetX - rect.left),
+    dy: Math.round(targetY - rect.top),
+  };
+};
+
 const rescue = (modal) => {
   if (!modal || modal.dataset.rescuing === '1') return;
   const titleBar = titleBarOf(modal);
   if (!titleBar) return;
 
   const bounds = safeBounds();
-  if (!titleBarIsHidden(titleBar.getBoundingClientRect(), bounds)) return;
-
-  const { dx, dy } = shiftIntoView(modal.getBoundingClientRect(), bounds);
-  if (!dx && !dy) return;
+  const rect = modal.getBoundingClientRect();
+  const shift = needsRecenter(rect, bounds)
+    ? recenterShift(rect, bounds)
+    : titleBarIsHidden(titleBar.getBoundingClientRect(), bounds)
+      ? shiftIntoView(rect, bounds)
+      : { dx: 0, dy: 0 };
+  if (!shift.dx && !shift.dy) return;
 
   markMoving(modal);
-  modal.dispatchEvent(new CustomEvent('window-nudge', { detail: { dx, dy } }));
+  modal.dispatchEvent(new CustomEvent('window-nudge', { detail: shift }));
 };
 
 const modalsByTitle = (title) => (
@@ -278,8 +312,12 @@ const resolveAction = (target) => {
   const taskButton = target.closest('[class*="WindowButton__Button"]');
   if (taskButton) {
     const label = taskButton.querySelector('[class*="TaskBar__Truncate"]');
-    if (!label) return { kind: 'none' };
-    return { kind: 'title', title: label.textContent.trim() };
+    if (label) return { kind: 'title', title: label.textContent.trim() };
+    // The Start button has no window title. It rearranges, and its own
+    // click handler still opens the menu.
+    const text = taskButton.textContent.replace(/\s+/g, ' ').trim();
+    if (text === 'Start') return { kind: 'desktop' };
+    return { kind: 'none' };
   }
 
   if (insideBottomBar(target)) return { kind: 'none' };

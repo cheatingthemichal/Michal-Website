@@ -1,5 +1,5 @@
 // components/ReadMeWindow.js
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Modal } from '@react95/core';
 import { Notepad } from '@react95/icons';
 import useWindowNudge, { arrangedBox } from '../hooks/useWindowNudge';
@@ -13,6 +13,17 @@ The source code and my LinkedIn are in the Start Menu.
 You can contact me at: michalhajlasz@gmail.com.`;
 
   const [text, setText] = useState(initialText);
+  const [readOnly, setReadOnly] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia('(max-width: 700px)').matches
+  );
+
+  useEffect(() => {
+    const query = window.matchMedia('(max-width: 700px)');
+    const apply = () => setReadOnly(query.matches);
+    apply();
+    query.addEventListener('change', apply);
+    return () => query.removeEventListener('change', apply);
+  }, []);
 
   const handleTextChange = (e) => {
     setText(e.target.value);
@@ -41,6 +52,12 @@ You can contact me at: michalhajlasz@gmail.com.`;
         style={{ width: '100%', height: '100%', resize: 'none' }}
         value={text}
         onChange={handleTextChange}
+        readOnly={readOnly}
+        inputMode={readOnly ? 'none' : undefined}
+        tabIndex={readOnly ? -1 : undefined}
+        onPointerDown={readOnly ? (event) => event.preventDefault() : undefined}
+        onTouchStart={readOnly ? (event) => event.preventDefault() : undefined}
+        onFocus={readOnly ? (event) => event.currentTarget.blur() : undefined}
       />
     </Modal>
   );
